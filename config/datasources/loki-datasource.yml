@@ -1,7 +1,9 @@
 apiVersion: 1
 
 datasources:
-  - name: Loki
+  # Grafana matches existing datasources by name and can't change their uid, so we don't call this one Loki,
+  # which older volumes already have under a different uid.
+  - name: Hermes Loki
     uid: loki
     type: loki
     access: proxy
