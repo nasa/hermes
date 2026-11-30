@@ -127,6 +127,7 @@ import Long from 'long';
 import type * as Hermes from '@gov.nasa.jpl.hermes/api';
 import { YamcsClient, YamcsCommandHistoryEntry, YamcsCommandInfo, YamcsEvent, YamcsParameterValue, YamcsValue } from '@gov.nasa.jpl.hermes/rpc';
 import type { CommandValue, Expression } from '@gov.nasa.jpl.hermes/sequence';
+import { NextTokenExpression } from '@gov.nasa.jpl.hermes/sequence';
 import { Def, Dictionary, Proto } from '@gov.nasa.jpl.hermes/types';
 import { DictionaryLanguageItem, FswNotebookLanguageProvider, Language } from '@gov.nasa.jpl.hermes/vscode';
 
@@ -138,6 +139,7 @@ import { yamcsEventRows } from '../src/components/yamcsEvents';
 import { NotebookController } from '../src/notebook/NotebookController';
 import { leaves, splitName } from '../src/components/yamcsRows';
 import { argumentValue, commandComplete, commandSent, commandState, Verifier, yamcsDictionary } from '../src/api/yamcsCommands';
+import { YamcsLanguage } from '../src/kernels/yamcs';
 import { buildLinks, healthy, LinkHealth } from '../src/api/yamcsLinks';
 
 // Values as the live fprime-project instance sent them
@@ -923,6 +925,38 @@ describe('yamcsDictionary', () => {
     test('marks a command whose arguments it cannot convert', () => {
         const timed = { ...noOpString, argument: [{ name: 'at', type: { engType: 'time', name: 'Time' } }] };
         expect(command(timed, []).def.metadata?.error).toBe('Time has engType time, which isn\'t supported');
+    });
+});
+
+describe('YamcsLanguage', () => {
+    // A YAMCS language that gives the qualified name of the command on each line of a cell, parsed with the
+    // dictionary of an instance that has the given commands
+    class Parsed extends YamcsLanguage {
+        commandsOn(commands: YamcsCommandInfo[], ...lines: string[]) {
+            const lineAt = (line: number | vscode.Position) => ({ text: lines[Number(line)], lineNumber: Number(line) } as vscode.TextLine);
+            const document: Partial<vscode.TextDocument> = { lineCount: lines.length, lineAt };
+            const dictionary = Dictionary.fromProto(yamcsDictionary('instance', commands));
+            return this.parse(document as vscode.TextDocument, dictionary, new NextTokenExpression())
+                .map((expr) => expr.def?.metadata?.qualifiedName);
+        }
+    }
+
+    test('finds a command without its top-level space system when the instance has only one', () => {
+        const item: Partial<DictionaryLanguageItem> = {
+            api: { onDictionaryChange: () => ({ dispose: () => { } }) } as Partial<Hermes.Api> as Hermes.Api,
+            onDictionaryChanged: () => ({ dispose: () => { } }),
+        };
+        const yamcs = new Parsed(item as DictionaryLanguageItem);
+        const refNoOp = { name: 'CMD_NO_OP', qualifiedName: '/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP' };
+        const bigDataNoOp = { name: 'CMD_NO_OP', qualifiedName: '/BigData_YamcsDeployment/CdhCore/cmdDisp/CMD_NO_OP' };
+        const switchVoltageOn = { name: 'SWITCH_VOLTAGE_ON', qualifiedName: '/YSS/SIMULATOR/SWITCH_VOLTAGE_ON' };
+        // The same line works on instances of different deployments, and a qualified name still works
+        expect(yamcs.commandsOn([refNoOp], 'CdhCore/cmdDisp/CMD_NO_OP', '/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP'))
+            .toEqual([refNoOp.qualifiedName, refNoOp.qualifiedName]);
+        expect(yamcs.commandsOn([bigDataNoOp], 'CdhCore/cmdDisp/CMD_NO_OP')).toEqual([bigDataNoOp.qualifiedName]);
+        // When the instance has two top-level space systems, a line has to name the one it means
+        expect(yamcs.commandsOn([refNoOp, switchVoltageOn], 'CdhCore/cmdDisp/CMD_NO_OP')).toEqual([undefined]);
+        yamcs.dispose();
     });
 });
 

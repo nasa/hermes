@@ -25,7 +25,7 @@ Add a code cell, then click the language name at the bottom right of the cell to
 
 | Language to pick | VS Code extension | A cell holds |
 | --- | --- | --- |
-| **YAMCS** | Hermes | Commands, each named by its [qualified name](../arch/core-concepts.md#yamcs-terms), the command's full path in YAMCS |
+| **YAMCS** | Hermes | Commands, each named by its [qualified name](../arch/core-concepts.md#yamcs-terms), the command's full path in YAMCS, or by that path without its top-level part |
 | **fprime** | Hermes FPrime | Commands, each named by its F Prime name after a time tag that says when to send it |
 | **uplink** | Hermes | Files to [upload](upload-files.md#uplink-cells) |
 | **Python** | Hermes | Python code, run by the interpreter selected in the Python extension |
@@ -39,10 +39,13 @@ argument as its members' values and an array argument as its elements' values, i
 examples on this page use the Ref deployment from the [Quick Start](../getting-started/quick-start.md), whose commands
 sit under `/Ref_Ref`.
 
+When all of an instance's commands sit under one top-level part, like `/Ref_Ref`, a line can leave that part out. The
+line then also works on an instance running another deployment that has the same command.
+
 ```
 # A no-op, then a no-op that carries a string
-/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP
-/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP_STRING "hello"
+CdhCore/cmdDisp/CMD_NO_OP
+CdhCore/cmdDisp/CMD_NO_OP_STRING "hello"
 ```
 
 ## F Prime cells

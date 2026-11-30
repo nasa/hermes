@@ -46,11 +46,12 @@ toolbar gives every F Prime and YAMCS cell the same target.
 ### YAMCS cells
 
 Write one command per line: its qualified name, which is its full path in YAMCS, then its arguments, separated by
-spaces or commas. Lines starting with `#` are comments.
+spaces or commas. When all of an instance's commands share the top-level part of that path (`/Ref_Ref` here), a line
+can leave it out. Lines starting with `#` are comments.
 
 ```
-/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP
-/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP_STRING "hello"
+CdhCore/cmdDisp/CMD_NO_OP
+CdhCore/cmdDisp/CMD_NO_OP_STRING "hello"
 ```
 
 Completion, hovers and argument checks use the cell's [dictionary](#dictionaries). To write F Prime names and time
