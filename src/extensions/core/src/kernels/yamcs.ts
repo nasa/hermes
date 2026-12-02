@@ -5,17 +5,30 @@ import * as Seq from '@gov.nasa.jpl.hermes/sequence';
 import { Def, Dictionary, DictionaryNamespace } from '@gov.nasa.jpl.hermes/types';
 import { DictionaryLanguageItem, FswNotebookLanguageProvider, Language } from '@gov.nasa.jpl.hermes/vscode';
 
-// We complete a command with its qualified name, which is how a YAMCS cell names it. YAMCS mode's
-// dictionary splits that name at its last slash into component and mnemonic, so we join the two.
+// The top-level space system that all of a dictionary's commands sit in, like /Ref_Ref/, or '' when they sit in
+// several. A YAMCS cell can leave it out of a command's name.
+function sharedTopLevel(dictionary: DictionaryNamespace | undefined): string {
+    const tops = new Set([...(dictionary?.getCommands() ?? [])].map((cmd) => cmd.component.split('/')[1]));
+    return tops.size === 1 ? `/${[...tops][0]}/` : '';
+}
+
+// We complete a command with its qualified name, leaving out the shared top-level space system. YAMCS mode's
+// dictionary splits the qualified name at its last slash into component and mnemonic, so we join the two.
 class YamcsMnemonicToken extends Seq.MnemonicToken {
+    private topLevel?: string;
+
     commandCompletionItem(cmd: Def.Command): vscode.CompletionItem {
-        return new vscode.CompletionItem(`${cmd.component}/${cmd.mnemonic}`, vscode.CompletionItemKind.Function);
+        this.topLevel ??= sharedTopLevel(this.dictionary);
+        const name = `${cmd.component}/${cmd.mnemonic}`.substring(this.topLevel.length);
+        return new vscode.CompletionItem(name, vscode.CompletionItemKind.Function);
     }
 }
 
 class YamcsParser extends Seq.CommandParserMixin(Seq.TypeParser) {
-    command(context: Seq.ParsingContext, dictionary: DictionaryNamespace | undefined): Seq.CommandExpression {
-        const def = dictionary?.getCommand(context.tokens[0].text);
+    command(context: Seq.ParsingContext, dictionary: DictionaryNamespace | undefined, topLevel: string): Seq.CommandExpression {
+        // A line names a command by its qualified name, or by that name without the shared top-level space system
+        const name = context.tokens[0].text;
+        const def = dictionary?.getCommand(name) ?? dictionary?.getCommand(topLevel + name);
         const out = new Seq.CommandExpression(def, dictionary, -1);
         out.mnemonic = context.token(out, YamcsMnemonicToken, [dictionary, def], -1, true);
         out.args = def ? this.commandHelper(out, context, def) : [];
@@ -47,8 +60,10 @@ export function stripComment(text: string): string {
 /**
  * A YAMCS cell: one command per line, the command's qualified name and then its
  * arguments, for example
- * /BigData_YamcsDeployment/CdhCore/cmdDisp/CMD_NO_OP_STRING "hello". A # outside
- * a string starts a comment.
+ * /BigData_YamcsDeployment/CdhCore/cmdDisp/CMD_NO_OP_STRING "hello". When all the
+ * instance's commands sit in one top-level space system, a line can leave it out,
+ * as in CdhCore/cmdDisp/CMD_NO_OP_STRING "hello". A # outside a string starts a
+ * comment.
  */
 export class YamcsLanguage extends Language.SequenceLanguage<Seq.CommandExpression> {
     private readonly context = new Seq.ParsingContext();
@@ -64,6 +79,7 @@ export class YamcsLanguage extends Language.SequenceLanguage<Seq.CommandExpressi
     protected parse(document: vscode.TextDocument, dict: Dictionary | undefined, nextExpr: Seq.NextTokenExpression) {
         const out: Seq.CommandExpression[] = [];
         const dictionary = dict?.namespaces.get('');
+        const topLevel = sharedTopLevel(dictionary);
         for (let lineNo = 0; lineNo < document.lineCount; lineNo++) {
             const line = document.lineAt(lineNo);
             // We cut the comment ourselves, because tokenizeLine cuts at its comment prefix even inside a
@@ -72,7 +88,7 @@ export class YamcsLanguage extends Language.SequenceLanguage<Seq.CommandExpressi
             if (text.trim().length > 0) {
                 this.context.set(Seq.tokenizeLine(text, line.lineNumber, { commentPrefix: '\n' }), line.lineNumber);
                 if (!this.context.empty()) {
-                    out.push(this.parser.command(this.context, dictionary));
+                    out.push(this.parser.command(this.context, dictionary, topLevel));
                     if (this.context.next) {
                         nextExpr.add(this.context.next);
                     }
