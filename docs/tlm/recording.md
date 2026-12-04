@@ -80,7 +80,7 @@ The recorder connects to the yamcs-grpc plugin at `localhost:8091` unless you pa
 
 The recorder exits when YAMCS stops or its instance restarts. YAMCS's ProcessRunner service can run the recorder
 alongside YAMCS and, with `restart: always`, restart it within 5 seconds. The recorder's output then goes to the YAMCS
-log.
+log. Each time it starts, the recorder first catches up on what YAMCS archived while it wasn't running.
 
 ### Get a YAMCS config directory
 
