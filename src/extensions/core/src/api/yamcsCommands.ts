@@ -48,7 +48,7 @@ function yamcsCommand(info: Rpc.YamcsCommandInfo): Def.Command {
     try {
         command.arguments = chain.flatMap((c) => c.argument ?? [])
             .filter((arg) => !Object.hasOwn(assignments, arg.name!))
-            .map((arg) => ({ name: arg.name!, type: argumentType(arg.type!), metadata: { description: arg.description } }));
+            .map((arg) => ({ name: arg.name!, type: argumentType(arg.type!), metadata: { description: arg.description, default: arg.initialValue } }));
     } catch (err) {
         // We keep a command whose argument types we can't convert, and record why
         command.metadata!.error = (err as Error).message;
@@ -104,6 +104,11 @@ function argumentType(type: Rpc.YamcsArgumentTypeInfo): Def.Type {
             return { kind: Def.TypeKind.string, maxLength: type.maxChars };
         case 'boolean':
             return { kind: Def.TypeKind.boolean };
+        // YAMCS parses a binary argument from hex, like cafe01, and a time argument from an ISO 8601 time, like
+        // 2026-12-03T12:00:00Z
+        case 'binary':
+        case 'time':
+            return { kind: Def.TypeKind.string };
         case 'enumeration':
             return {
                 kind: Def.TypeKind.enum,
@@ -153,10 +158,11 @@ function integerType(type: Rpc.YamcsArgumentTypeInfo): Def.NumberType {
 }
 
 /**
- * The arguments of cmd as IssueCommand takes them, keyed by argument name
+ * The arguments of cmd as IssueCommand takes them, keyed by argument name. YAMCS
+ * gives the arguments a cell leaves out their defaults.
  */
 export function yamcsArguments(cmd: CommandValue): Record<string, Rpc.YamcsArgumentValue> {
-    return Object.fromEntries(cmd.def.arguments.map((arg, i) => [arg.name, argumentValue(cmd.args[i])]));
+    return Object.fromEntries(cmd.args.map((value, i) => [cmd.def.arguments[i].name, argumentValue(value)]));
 }
 
 /**

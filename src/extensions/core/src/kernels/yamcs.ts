@@ -24,14 +24,30 @@ class YamcsMnemonicToken extends Seq.MnemonicToken {
     }
 }
 
+// A line can leave out trailing arguments that have a default, and YAMCS fills those in
+class YamcsCommandExpression extends Seq.CommandExpression {
+    validate() {
+        const missing = this.def?.arguments.slice(this.args.length) ?? [];
+        if (missing.length > 0 && missing.every((arg) => arg.metadata?.default !== undefined)) {
+            return;
+        }
+        return super.validate();
+    }
+}
+
 class YamcsParser extends Seq.CommandParserMixin(Seq.TypeParser) {
     command(context: Seq.ParsingContext, dictionary: DictionaryNamespace | undefined, topLevel: string): Seq.CommandExpression {
         // A line names a command by its qualified name, or by that name without the shared top-level space system
         const name = context.tokens[0].text;
         const def = dictionary?.getCommand(name) ?? dictionary?.getCommand(topLevel + name);
-        const out = new Seq.CommandExpression(def, dictionary, -1);
+        const out = new YamcsCommandExpression(def, dictionary, -1);
         out.mnemonic = context.token(out, YamcsMnemonicToken, [dictionary, def], -1, true);
         out.args = def ? this.commandHelper(out, context, def) : [];
+        // When the line leaves out only arguments that have defaults, the argument it would take next is optional,
+        // so the editor doesn't check its empty placeholder
+        if (context.next && !out.validate()) {
+            context.next.isOptional = true;
+        }
         return out;
     }
 }
