@@ -44,6 +44,7 @@ jest.mock('vscode', () => {
         window: {
             showInputBox: jest.fn(),
             showQuickPick: jest.fn(),
+            showWarningMessage: jest.fn(),
             activeNotebookEditor: undefined,
             createStatusBarItem: () => ({ show: () => { }, hide: () => { }, dispose: () => { } }),
             // CommandStatuses calls the next three
@@ -1717,7 +1718,7 @@ describe('YAMCS commands', () => {
         api.dispose();
     });
 
-    test('lists a stopped uplink once YAMCS finishes it, since stopping only stops us waiting', async () => {
+    test('warns that a stopped uplink keeps going, and lists it once YAMCS finishes it', async () => {
         const { api, fsw } = await backend();
         jest.spyOn(YamcsClient.prototype, 'putObject').mockResolvedValue(undefined);
         const upload = jest.spyOn(YamcsClient.prototype, 'upload').mockResolvedValue({ id: '7', state: 'RUNNING', sizeTransferred: '0' });
@@ -1731,6 +1732,7 @@ describe('YAMCS commands', () => {
         stop.cancel();
         await expect(uplink).rejects.toThrow('Cancelled');
         expect(listed).not.toHaveBeenCalled();
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("doesn't stop uploading"));
 
         getTransfer.mockResolvedValue({ id: '7', state: 'COMPLETED', sizeTransferred: '10' });
         await waitFor(() => listed.mock.calls.length, 1000);
