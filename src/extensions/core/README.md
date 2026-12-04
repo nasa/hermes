@@ -186,7 +186,8 @@ written `<target> <file> <destination>`, with `<file>` relative to the first wor
 
 The **Downlink** view in the Hermes sidebar lists the files the flight software has downlinked, which fprime-yamcs keeps
 in a `fprimeFilesIn` bucket for each instance. Click a file to open it, or hover over it and click **Save As...** to
-save it. Click **Refresh** to see files downlinked since the view last loaded.
+save it. Click **Refresh** to see files downlinked since the view last loaded. To have the flight software send a
+file, click **Request Downlink**, pick the instance, and enter the file's path and the name to downlink it as.
 
 - The view only lists finished files, so files still arriving and failed downlinks don't appear.
 - Hermes can't open or save a file over 64 MiB.

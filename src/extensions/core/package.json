@@ -48,6 +48,11 @@
         ],
         "commands": [
             {
+                "command": "hermes.downlink.request",
+                "title": "Request Downlink",
+                "icon": "$(cloud-download)"
+            },
+            {
                 "command": "hermes.downlink.refresh",
                 "title": "Refresh",
                 "icon": "$(refresh)"
@@ -192,9 +197,14 @@
                     "group": "navigation@2"
                 },
                 {
+                    "command": "hermes.downlink.request",
+                    "when": "view == hermes.downlink",
+                    "group": "navigation@1"
+                },
+                {
                     "command": "hermes.downlink.refresh",
                     "when": "view == hermes.downlink",
-                    "group": "navigation"
+                    "group": "navigation@2"
                 }
             ],
             "notebook/toolbar": [

@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import * as path from 'path';
 
+import { Dictionary } from '@gov.nasa.jpl.hermes/types';
+
 import { VscodeApi } from '../api';
 import { Yamcs } from '../api/Yamcs';
 import prettyBytes from './prettyBytes';
@@ -25,8 +27,8 @@ function label(name: string): string {
     return name.replace(/^\.\//, '');
 }
 
-function showError(err: unknown) {
-    vscode.window.showErrorMessage(`Failed to download file: ${err instanceof Error ? err.message : err}`);
+function showError(action: string) {
+    return (err: unknown) => vscode.window.showErrorMessage(`Failed to ${action}: ${err instanceof Error ? err.message : err}`);
 }
 
 /**
@@ -43,8 +45,9 @@ export class DownlinkProvider implements vscode.TreeDataProvider<Entry>, vscode.
             this.changed,
             vscode.window.registerTreeDataProvider('hermes.downlink', this),
             vscode.commands.registerCommand('hermes.downlink.refresh', () => this.refresh()),
-            vscode.commands.registerCommand('hermes.downlink.open', (file: DownlinkFile) => this.open(file).catch(showError)),
-            vscode.commands.registerCommand('hermes.downlink.save', (file: DownlinkFile) => this.save(file).catch(showError)),
+            vscode.commands.registerCommand('hermes.downlink.request', () => this.request().catch(showError('request downlink'))),
+            vscode.commands.registerCommand('hermes.downlink.open', (file: DownlinkFile) => this.open(file).catch(showError('download file'))),
+            vscode.commands.registerCommand('hermes.downlink.save', (file: DownlinkFile) => this.save(file).catch(showError('download file'))),
         ];
     }
 
@@ -98,6 +101,28 @@ export class DownlinkProvider implements vscode.TreeDataProvider<Entry>, vscode.
         const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.joinPath(folder, path.posix.basename(file.name)) });
         if (uri) {
             await this.download(file, uri);
+        }
+    }
+
+    // We send the instance's F Prime SendFile command the way a cell does, which waits until the flight software has
+    // sent the whole file
+    private async request() {
+        const fsws = await this.api.allFsw();
+        const fsw = fsws.length === 1 ? fsws[0] : (await vscode.window.showQuickPick(fsws.map((f) => ({ label: f.id, fsw: f }))))?.fsw;
+        if (!fsw) {
+            return;
+        }
+        const dictionary = Dictionary.fromProto(await this.api.getDictionary(fsw.dictionary!));
+        const def = [...dictionary.get('').getCommands()].find((c) => c.mnemonic === 'SendFile');
+        if (!def) {
+            throw new Error(`${fsw.id} has no SendFile command`);
+        }
+
+        const source = await vscode.window.showInputBox({ title: `File on ${fsw.id}'s spacecraft to downlink` });
+        const destination = source && await vscode.window.showInputBox({ title: 'Name to downlink it as', value: path.posix.basename(source) });
+        if (destination) {
+            await vscode.window.withProgress({ location: { viewId: 'hermes.downlink' } }, () => fsw.command!({ def, args: [source, destination] }));
+            this.refresh();
         }
     }
 

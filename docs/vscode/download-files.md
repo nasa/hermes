@@ -18,6 +18,9 @@ Under each bucket are its files and their sizes.
 
 - Click a file to open it. Hermes saves a copy in its own storage and opens the copy.
 - To save a file somewhere else, hover over it and click **Save As...**, the disk on its right.
+- To have the flight software send a file, click **Request Downlink**, the cloud at the top of the view. Pick the
+  instance, then enter the file's path on the spacecraft and the name to downlink it as. Hermes sends F Prime's
+  `SendFile` command and refreshes the view once the flight software has sent the file.
 - The view doesn't update by itself. Click **Refresh**, at the top of the view, to see files downlinked since it last
   loaded.
 
@@ -29,6 +32,8 @@ that F Prime data product paths start with.
 - The view only lists finished files. A file still arriving, or one whose checksum didn't match, doesn't appear, and
   Hermes doesn't show downlink progress.
 - Hermes can't open or save a file over 64 MiB.
+- With F Prime's default configuration, the flight software rejects a path or name over 40 characters, and the
+  request fails with `FORMAT_ERROR`.
 - YAMCS receives fprime-yamcs's telemetry over UDP, and with Linux's default socket buffer it drops packets from a
   downlink of a few hundred KB or more, so the file fails its checksum and never appears. On the YAMCS host, run
   `sudo sysctl -w net.core.rmem_default=16777216 net.core.rmem_max=16777216` before starting fprime-yamcs, and put both
