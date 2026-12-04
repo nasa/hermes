@@ -104,6 +104,61 @@ func TestRunRecordsParametersAndExportsEvents(t *testing.T) {
 	}
 }
 
+// Runs the recorder for a few seconds against a live YAMCS whose instance is
+// receiving telemetry, stops it for a few seconds and runs it again. The second
+// run must store the values and export the event YAMCS archived during the
+// pause, and no value may be stored twice. The flight software's clock must be
+// close to ours. Raises one event with CreateEvent during the pause.
+func TestRunBackfillsWhatItMissed(t *testing.T) {
+	addr := os.Getenv("YAMCS_GRPC_ADDRESS")
+	dsn := os.Getenv("HERMES_TEST_TIMESCALE_DSN")
+	if addr == "" || dsn == "" {
+		t.Skip("YAMCS_GRPC_ADDRESS or HERMES_TEST_TIMESCALE_DSN not set")
+	}
+	instance := cmp.Or(os.Getenv("YAMCS_INSTANCE"), "fprime-project")
+	dbURL := freshDatabase(t, dsn)
+	db, err := sql.Open("postgres", dbURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	receiver, otlp := serveLogs(t)
+	cfg := config{yamcs: addr, instance: instance, processor: "realtime", postgresql: dbURL, otlp: otlp}
+
+	runFor := func(d time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), d)
+		defer cancel()
+		if err := run(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil))); ctx.Err() == nil {
+			t.Fatalf("run returned early: %v", err)
+		}
+	}
+	runFor(5 * time.Second)
+	stopped := time.Now()
+	conn, err := yamcs.Dial(addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = events.NewEventsApiClient(conn).CreateEvent(context.Background(), &events.CreateEventRequest{
+		Instance: proto.String(instance),
+		Source:   proto.String("yamcs-recorder test"),
+		Message:  proto.String(t.Name()),
+	})
+	require.NoError(t, err)
+	time.Sleep(5 * time.Second)
+	restarted := time.Now()
+	runFor(5 * time.Second)
+
+	// Without the backfill, the second run still stores one value of each
+	// parameter from the pause: the one YAMCS sends from its cache.
+	var paused, duplicated int
+	require.NoError(t, db.QueryRow(`SELECT coalesce(max(n), 0) FROM (SELECT count(*) AS n FROM parameter_values
+		WHERE generation_time BETWEEN $1 AND $2 GROUP BY parameter_id) c`,
+		stopped.Add(time.Second), restarted.Add(-time.Second)).Scan(&paused))
+	assert.GreaterOrEqual(t, paused, 2, "the most values any parameter has from the pause")
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM (SELECT FROM parameter_values
+		GROUP BY parameter_id, generation_time HAVING count(*) > 1) d`).Scan(&duplicated))
+	assert.Zero(t, duplicated, "values stored twice")
+	assert.NotNil(t, receiver.find(t.Name()), "event from the pause")
+}
+
 // find returns the attributes of the resource that carried the record whose
 // body is body, or nil if no such record has arrived.
 func (r *logsReceiver) find(body string) map[string]*commonpb.AnyValue {

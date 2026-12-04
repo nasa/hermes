@@ -17,6 +17,7 @@ import (
 	"github.com/nasa/hermes/internal/recorder/store"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf/processing"
+	"github.com/nasa/hermes/internal/yamcspb/protobuf/pvalue"
 )
 
 // The captures in testdata come from Ref, the reference deployment in F Prime's
@@ -185,6 +186,25 @@ func TestRowsLeavesSCLKOfCachedValuesNull(t *testing.T) {
 	// A message without FPrimeTime, like one from outside F Prime, gives no SCLK.
 	alone := byPath(t, must(c.Rows(parseMessage(t, `{"values": [`+b+`]}`))))["B"]
 	assert.False(t, alone.SCLK.Valid)
+}
+
+// A replay names each parameter by its space system, as the namespace, and its
+// own name, and sends one packet's values per message, as YAMCS 5.12.8 does.
+func TestArchivedRowsJoinsNamespaceAndSetsSCLK(t *testing.T) {
+	msg := &pvalue.ParameterData{}
+	require.NoError(t, protojson.Unmarshal([]byte(`{"parameter": [
+		{"id": {"name": "FPrimeTime", "namespace": "`+ref+`"}, "generationTime": "2026-10-06T23:08:59.699Z",
+		 "engValue": {"type": "AGGREGATE", "aggregateValue": {"name": ["seconds", "useconds"],
+		   "value": [{"type": "UINT32", "uint32Value": 1791328138}, {"type": "UINT32", "uint32Value": 699375}]}}},
+		{"id": {"name": "B", "namespace": "`+ref+`/A"}, "generationTime": "2026-10-06T23:08:59.699Z",
+		 "engValue": {"type": "UINT32", "uint32Value": 1}}
+	]}`), msg))
+
+	rows, incomplete := newConverter().ArchivedRows(msg)
+	require.Zero(t, incomplete)
+	b := byPath(t, rows)["B"]
+	assert.Equal(t, ref+"/A", b.Parameter.SpaceSystem)
+	assert.Equal(t, sql.NullInt64{Int64: 1791328138699375, Valid: true}, b.SCLK)
 }
 
 // Captured from Ref: a STRING and UINT64 from the deployment plus SINT64,

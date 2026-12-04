@@ -14,11 +14,13 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/nasa/hermes/internal/yamcspb/protobuf"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf/events"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf/mdb"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf/processing"
+	"github.com/nasa/hermes/internal/yamcspb/protobuf/pvalue"
 	"github.com/nasa/hermes/internal/yamcspb/protobuf/services"
 )
 
@@ -111,14 +113,10 @@ func openParameterStream(ctx context.Context, client processing.ProcessingApiCli
 	if err != nil {
 		return nil, fmt.Errorf("failed to open parameter subscription: %w", err)
 	}
-	ids := make([]*protobuf.NamedObjectId, len(names))
-	for i, name := range names {
-		ids[i] = &protobuf.NamedObjectId{Name: proto.String(name)}
-	}
 	err = stream.Send(&processing.SubscribeParametersRequest{
 		Instance:       proto.String(instance),
 		Processor:      proto.String(processor),
-		Id:             ids,
+		Id:             namedObjectIDs(names),
 		SendFromCache:  proto.Bool(true),
 		AbortOnInvalid: proto.Bool(false),
 	})
@@ -131,6 +129,14 @@ func openParameterStream(ctx context.Context, client processing.ProcessingApiCli
 		return nil, fmt.Errorf("failed to send parameter subscription: %w", err)
 	}
 	return stream, nil
+}
+
+func namedObjectIDs(names []string) []*protobuf.NamedObjectId {
+	ids := make([]*protobuf.NamedObjectId, len(names))
+	for i, name := range names {
+		ids[i] = &protobuf.NamedObjectId{Name: proto.String(name)}
+	}
+	return ids
 }
 
 // watchProcessor follows processor's state in the background and calls end
@@ -197,4 +203,43 @@ func SubscribeEvents(ctx context.Context, conn grpc.ClientConnInterface, instanc
 		return nil, fmt.Errorf("failed to send event subscription: %w", err)
 	}
 	return stream, nil
+}
+
+// ReplayParameters streams the archived values of the named parameters
+// generated from start to stop, or from start on if stop is zero. YAMCS replays
+// its archive through a new processor and sends the values of each packet in
+// one message, oldest first. Values carry their parameter's name, split into a
+// space system (the namespace) and name.
+func ReplayParameters(ctx context.Context, conn grpc.ClientConnInterface, instance string, names []string, start, stop time.Time) (pvalue.ParameterValuesApi_StreamParameterValuesClient, error) {
+	stream, err := pvalue.NewParameterValuesApiClient(conn).StreamParameterValues(ctx, &pvalue.StreamParameterValuesRequest{
+		Instance: proto.String(instance),
+		Start:    timestamppb.New(start),
+		Stop:     optionalTimestamp(stop),
+		Ids:      namedObjectIDs(names),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to replay parameters: %w", err)
+	}
+	return stream, nil
+}
+
+// ReplayEvents streams instance's archived events generated from start to
+// stop, or from start on if stop is zero, oldest first.
+func ReplayEvents(ctx context.Context, conn grpc.ClientConnInterface, instance string, start, stop time.Time) (events.EventsApi_StreamEventsClient, error) {
+	stream, err := events.NewEventsApiClient(conn).StreamEvents(ctx, &events.StreamEventsRequest{
+		Instance: proto.String(instance),
+		Start:    timestamppb.New(start),
+		Stop:     optionalTimestamp(stop),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to replay events: %w", err)
+	}
+	return stream, nil
+}
+
+func optionalTimestamp(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
 }

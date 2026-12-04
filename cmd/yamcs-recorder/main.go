@@ -3,7 +3,8 @@
 // fprime-yamcs defines. Given --otlp, it also exports the instance's events as
 // OpenTelemetry log records to a collector. It exits non-zero when its
 // parameter or event subscription ends, so run it under a supervisor that
-// restarts it. Events raised while it is not running are not exported.
+// restarts it. When it starts, it first catches up on what YAMCS archived
+// since the newest value it stored.
 package main
 
 import (
@@ -133,16 +134,24 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 		return fmt.Errorf("failed to create YAMCS client: %w", err)
 	}
 	defer conn.Close()
-	stream, err := subscribe(ctx, conn, cfg, logger)
+	stream, names, err := subscribe(ctx, conn, cfg, logger)
 	if err != nil {
 		return err
 	}
+	// YAMCS sends the first message as soon as we subscribe. It holds the last
+	// value YAMCS has of each parameter, and every later message a new one.
+	first, err := stream.Recv()
+	if err != nil {
+		return fmt.Errorf("parameter subscription ended: %w", err)
+	}
+	subscribed := time.Now()
 	var eventStream events.EventsApi_SubscribeEventsClient
+	var provider *sdklog.LoggerProvider
 	var eventLogger otellog.Logger
 	if cfg.otlp == "" {
 		logger.Info("not exporting events, since --otlp is not set")
 	} else {
-		provider, err := newLoggerProvider(ctx, cfg.otlp, cfg.instance)
+		provider, err = newLoggerProvider(ctx, cfg.otlp, cfg.instance)
 		if err != nil {
 			return err
 		}
@@ -178,6 +187,35 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 	queue := make(chan []store.Row, maxQueuedMessages)
 	go r.stats.logEvery(ctx, logger, queue)
 	defer r.stats.log(logger, queue)
+
+	// We catch up on what YAMCS archived while we weren't running before we
+	// store anything from the live streams, so if we are killed partway, the
+	// next run carries on from what we stored. We export the events first,
+	// since storing values moves where the next run starts. Nothing reads the
+	// live streams meanwhile. If catching up fails, we log why and record live
+	// anyway, leaving the rest missing.
+	if since := newest(stored); !since.IsZero() {
+		start := since.Add(-backfillMargin)
+		received, end := cachedValues(first, cfg.instance)
+		if eventStream != nil {
+			if err := r.backfillEvents(ctx, conn, cfg.instance, start, end, eventLogger, provider); err != nil {
+				logger.Warn("stopped catching up on events", "err", err)
+			}
+		}
+		err := r.backfill(ctx, conn, cfg.instance, names, start, end, received, subscribed)
+		if err != nil {
+			logger.Warn("stopped catching up on parameters", "err", err)
+		}
+	}
+	// If we were stopped while catching up, we must not store the first live
+	// message: its values are the newest, so the next run would start after
+	// what we didn't catch up on.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if rows := r.rows(first); len(rows) > 0 {
+		queue <- rows
+	}
 
 	// Both subscriptions run on ctx, so when the first one ends we cancel ctx to
 	// end the other. That is also how the event stream ends when the instance
@@ -218,11 +256,11 @@ func openDatabase(ctx context.Context, dbURL string, logger *slog.Logger) (*sql.
 }
 
 // subscribe asks YAMCS for the instance's TELEMETERED and LOCAL parameters and
-// subscribes to the ones recordedParameters keeps.
-func subscribe(ctx context.Context, conn grpc.ClientConnInterface, cfg config, logger *slog.Logger) (processing.ProcessingApi_SubscribeParametersClient, error) {
+// subscribes to the ones recordedParameters keeps, which it also returns.
+func subscribe(ctx context.Context, conn grpc.ClientConnInterface, cfg config, logger *slog.Logger) (processing.ProcessingApi_SubscribeParametersClient, []string, error) {
 	names, err := yamcs.RecordedParameters(ctx, conn, cfg.instance)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names, excluded := recordedParameters(names, cfg.includeTopLevel)
 	if len(names) == 0 {
@@ -230,15 +268,15 @@ func subscribe(ctx context.Context, conn grpc.ClientConnInterface, cfg config, l
 		if excluded > 0 {
 			msg += "; use --include-top-level to record the excluded top-level parameters"
 		}
-		return nil, errors.New(msg)
+		return nil, nil, errors.New(msg)
 	}
 	stream, err := yamcs.Subscribe(ctx, conn, cfg.instance, cfg.processor, names)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	logger.Info("recording", "yamcs", cfg.yamcs, "instance", cfg.instance, "processor", cfg.processor,
 		"parameters", len(names), "excluded", excluded)
-	return stream, nil
+	return stream, names, nil
 }
 
 // recordedParameters returns the names to subscribe to. Unless includeTopLevel
@@ -358,17 +396,21 @@ func (r *recorder) rows(data *processing.SubscribeParametersData) []store.Row {
 		r.logger.Warn("YAMCS rejected parameters", "count", len(invalid), "first", invalid[0].GetName())
 	}
 	rows, unmapped, incomplete := r.conv.Rows(data)
-	// We subscribe to FPrimeTime only for the SCLK of the other values, so we
-	// store its rows only with includeTopLevel.
-	if !r.includeTopLevel {
-		rows = slices.DeleteFunc(rows, func(row store.Row) bool { return convert.IsFPrimeTime(row.Parameter) })
-	}
-	rows, alreadyStored := dropStored(rows, r.stored)
+	rows, alreadyStored := dropStored(r.withoutFPrimeTime(rows), r.stored)
 	r.stats.values.Add(int64(len(data.GetValues())))
 	r.stats.unmapped.Add(int64(unmapped))
 	r.stats.incomplete.Add(int64(incomplete))
 	r.stats.alreadyStored.Add(int64(alreadyStored))
 	return rows
+}
+
+// withoutFPrimeTime removes the rows of FPrimeTime unless includeTopLevel is
+// set. We subscribe to FPrimeTime only for the SCLK of the other values.
+func (r *recorder) withoutFPrimeTime(rows []store.Row) []store.Row {
+	if r.includeTopLevel {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(row store.Row) bool { return convert.IsFPrimeTime(row.Parameter) })
 }
 
 // write stores the rows of each message on queue until queue is closed.

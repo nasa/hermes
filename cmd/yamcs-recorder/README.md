@@ -108,7 +108,14 @@ or worse:
 | --- | --- |
 | YAMCS or TimescaleDB is unreachable at start, YAMCS stops, or the instance restarts | The recorder exits non-zero. Run it under a supervisor that restarts it. |
 | YAMCS requires a login | The recorder can't subscribe, because it sends no credentials. |
-| The recorder isn't running | Nothing is recorded. The recorder doesn't read missed values or events from the YAMCS archive later. |
+| The recorder isn't running | When it starts again, the recorder first catches up from a minute before the newest generation time it stored. It exports the events YAMCS archived since then and stores the archived values newer than their parameter's newest stored value, then records live. With an empty database, it starts with the live values. |
+| A value or event arrives while the recorder is down with an older generation time, for example from a playback | The recorder misses a value at or before its parameter's newest stored generation time, whatever its age. It misses an event, or a value of a parameter with nothing stored, if it is more than a minute older than the newest stored generation time. |
+| A value is stored with a generation time ahead of the clock, for example a LOCAL value set with a future time | The next catch-up starts from that time and misses what came before it. |
+| fprime-yamcs keeps a channel realtime-only (`--yamcs-realtime-only-channels`) | YAMCS doesn't archive it, so the recorder can't catch up on it. |
+| A LOCAL value set while the recorder is down survives a YAMCS restart, then changes again before the recorder starts | YAMCS archives the restored value a second time, with its original reception time, and the recorder stores it twice. |
+| The recorder catches up after a restart | Events generated since a minute before the newest stored value are exported again, which is more than a minute's worth if telemetry stopped before the recorder did. Loki keeps one copy, since the records are identical. The recorder doesn't read the live subscription meanwhile, so after a long outage the yamcs-grpc plugin can end it once it falls 8 MiB behind. The recorder then exits after catching up, and the next run catches up on the rest. If YAMCS sends no cached value generated after where catching up starts, the recorder reads the whole outage in one replay and holds it in memory. |
+| Catching up would span more than 7 days, for example after a week-long outage, or when the newest stored value and the newest value YAMCS sends from its cache come from clocks years apart | The recorder logs `stopped catching up` and records live. It misses what YAMCS archived while it was down. |
+| The collector is down or slow while the recorder catches up | The recorder waits for each 512 events to be exported, and records nothing live until it has caught up. With the collector down, each 512 takes about 10 seconds. |
 | Two recorders record one instance, for example one run by hand next to one that YAMCS's ProcessRunner starts | TimescaleDB stores each value twice, since `parameter_values` has no unique key. |
 | TimescaleDB is slower than YAMCS sends | Each write stores every message waiting for it, so writes grow as TimescaleDB slows. If 1024 messages are queued behind the write in progress, the recorder stops reading and the yamcs-grpc plugin holds newer ones. Once those pass 8 MiB, the plugin drops them and ends the subscription, and the recorder exits. `queued_messages` on the `recorder stats` log line, logged every 30 seconds, shows how many are queued, out of 1024. |
 | TimescaleDB goes down while the recorder runs | The recorder retries the write, waiting up to 5 seconds between attempts. Values wait in the recorder, up to 1024 messages queued behind the write it retries, then in the plugin up to 8 MiB. Past that, the plugin drops them, and the recorder exits once TimescaleDB is back. `insert_errors` on the `recorder stats` log line, logged every 30 seconds, counts the failed attempts, and `queued_messages` shows how many are queued, out of 1024. |
@@ -127,11 +134,13 @@ YAMCS_GRPC_ADDRESS=localhost:8091 go test ./internal/recorder/... ./cmd/yamcs-re
 
 | Variable | Value | Read by |
 | --- | --- | --- |
-| `HERMES_TEST_TIMESCALE_DSN` | A `postgres://` URL whose user can create databases. Tests skip without it. | Database tests, end-to-end test |
-| `YAMCS_GRPC_ADDRESS` | `host:port` of the yamcs-grpc plugin. Tests skip without it. | YAMCS tests, end-to-end test |
-| `YAMCS_INSTANCE` | Instance name, optional, default `fprime-project` | YAMCS tests, end-to-end test |
+| `HERMES_TEST_TIMESCALE_DSN` | A `postgres://` URL whose user can create databases. Tests skip without it. | Database tests, end-to-end tests |
+| `YAMCS_GRPC_ADDRESS` | `host:port` of the yamcs-grpc plugin. Tests skip without it. | YAMCS tests, end-to-end tests |
+| `YAMCS_INSTANCE` | Instance name, optional, default `fprime-project` | YAMCS tests, end-to-end tests |
 
-- The YAMCS event test and the end-to-end test each raise one event through YAMCS's `CreateEvent` call. The event
-  stays in the instance's archive.
-- The YAMCS parameter test and the end-to-end test wait for a parameter value, so the instance must be receiving
+- The YAMCS event test and the two end-to-end tests each raise one event through YAMCS's `CreateEvent` call. The
+  event stays in the instance's archive.
+- The YAMCS parameter test and the first end-to-end test wait for a parameter value, so the instance must be receiving
   telemetry or have a cached value from earlier telemetry.
+- The backfill test stops the recorder for 5 seconds, so the instance must be receiving telemetry throughout, with
+  generation times close to the test machine's clock.

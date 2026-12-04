@@ -1,5 +1,5 @@
-// Package convert turns YAMCS parameter subscription messages into recorder
-// store rows, and YAMCS events into OpenTelemetry log records.
+// Package convert turns YAMCS parameter subscription and replay messages into
+// recorder store rows, and YAMCS events into OpenTelemetry log records.
 package convert
 
 import (
@@ -73,6 +73,35 @@ func (c *Converter) Rows(data *processing.SubscribeParametersData) (rows []store
 		setSCLK(rows)
 	}
 	return rows, unmapped, c.incomplete
+}
+
+// ArchivedRows flattens the values of one message from a replay of the
+// archive, which name their parameter instead of using a numericId. Each such
+// message holds the values of one packet, so they all get its SCLK. incomplete
+// counts what Rows counts as incomplete, plus values with an unexpected name.
+func (c *Converter) ArchivedRows(data *pvalue.ParameterData) (rows []store.Row, incomplete int) {
+	c.incomplete = 0
+	for _, pv := range data.GetParameter() {
+		qualified := qualifiedName(pv.GetId())
+		spaceSystem, name, ok := splitName(qualified)
+		if !ok {
+			c.logger.Debug("skipping value with unexpected name", "name", qualified)
+			c.incomplete++
+			continue
+		}
+		rows = c.appendValue(rows, store.Parameter{Instance: c.instance, SpaceSystem: spaceSystem, Name: name}, pv)
+	}
+	setSCLK(rows)
+	return rows, c.incomplete
+}
+
+// qualifiedName returns the full name of the parameter that id names. A replay
+// names a parameter by its space system, as the namespace, and its own name.
+func qualifiedName(id *protobuf.NamedObjectId) string {
+	if id.GetNamespace() == "" {
+		return id.GetName()
+	}
+	return id.GetNamespace() + "/" + id.GetName()
 }
 
 // IsFPrimeTime reports whether p is the FPrimeTime that fprime-yamcs defines in
