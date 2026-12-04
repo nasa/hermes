@@ -112,6 +112,10 @@ export class UplinkLanguageProvider implements NotebookLanguageProvider {
                         }, token);
                     });
                 } catch (err) {
+                    // When the cell was stopped, we show its Cancelled error alone, as YAMCS cells do
+                    if (token.isCancellationRequested) {
+                        throw err;
+                    }
                     throw new Error(`failed to uplink '${upl.srcPath}': ${err}`, { cause: err });
                 }
             }

@@ -55,5 +55,7 @@ sequence has on the spacecraft. Running the command doesn't compile or upload it
 - Hermes keeps every upload in YAMCS's `user.guest` bucket, which holds 100 MiB in all. Once it fills, uploads fail
   until you delete old files from it in yamcs-web.
 - fprime-yamcs sends one file at a time, at about 20 KiB/s.
-- You can't cancel an upload. Stopping an uplink cell skips its remaining files, but fprime-yamcs still sends the one in
-  progress, and the Uplink view lists it once YAMCS finishes sending it.
+- Stopping an uplink cell skips its remaining files and cancels the one in progress. The Uplink view lists that upload
+  with a cross and the error `YAMCS could not uplink <file>: cancelled`, and the flight software keeps the part of the
+  file it already received. The fprime-yamcs that F Prime v4.4.1 installs can't cancel, so with it the upload in
+  progress still finishes, and the Uplink view lists it then.
