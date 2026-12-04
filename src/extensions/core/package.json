@@ -252,6 +252,10 @@
                                 "type": "boolean",
                                 "description": "Also include parameters directly in a top-level space system, where fprime-yamcs puts its packet header fields",
                                 "default": false
+                            },
+                            "username": {
+                                "type": "string",
+                                "description": "YAMCS user to log in as when the server has security on. Hermes asks for the password when it connects."
                             }
                         }
                     }

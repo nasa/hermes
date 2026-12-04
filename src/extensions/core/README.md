@@ -22,9 +22,8 @@ sequences and F Prime dictionaries.
 ## Requirements
 
 - VS Code 1.98 or newer
-- A YAMCS server that runs the [yamcs-grpc plugin](https://github.com/nasa/hermes/tree/main/yamcs-grpc-plugin) and
-  doesn't require a login. Hermes sends no credentials, so a server that requires one refuses it with
-  `UNAUTHENTICATED`.
+- A YAMCS server that runs the [yamcs-grpc plugin](https://github.com/nasa/hermes/tree/main/yamcs-grpc-plugin). If it
+  requires a login, set `username` in the settings below.
 
 ## Install
 
@@ -140,6 +139,7 @@ Set these as keys of the `hermes.host.yamcs` setting in VS Code's settings:
 | `address` | `localhost:8091` | The yamcs-grpc plugin's `host:port`, which the connect prompt starts with |
 | `processor` | `realtime` | The YAMCS processor Hermes subscribes to and sends commands through, in every instance. A processor handles an instance's data, and `realtime` handles live data. |
 | `includeTopLevel` | `false` | Also show the parameters directly under a top-level path, such as `/Ref_Ref/FPrimeTime`, which [fprime-yamcs](https://github.com/fprime-community/fprime-yamcs) defines for packet header fields |
+| `username` | None | The YAMCS user to log in as. Hermes asks for the password when it connects and sends it unencrypted, since the plugin doesn't use TLS. Without a username, YAMCS runs Hermes's calls as its guest user. Leave it unset for a server with security off, or uploads fail with `NOT_FOUND`. |
 
 ### What you see
 
@@ -176,8 +176,9 @@ written `<target> <file> <destination>`, with `<file>` relative to the first wor
   the file.
 - The deployment decides which destination paths it accepts. The F Prime Ref deployment saves files only under
   `/tmp/uplink/`.
-- Hermes keeps every upload in YAMCS's `user.guest` bucket, which holds 100 MiB in all. Once it fills, uploads fail
-  until you delete old files from it in yamcs-web.
+- Hermes keeps every upload in the YAMCS bucket of the user it logs in as, `user.<username>`, or `user.guest` without
+  a username. The bucket holds 100 MiB in all. Once it fills, uploads fail until you delete old files from it in
+  yamcs-web.
 - fprime-yamcs sends one file at a time, at about 20 KiB/s.
 - Stopping an `uplink` cell skips its later files. fprime-yamcs still sends the current one, and the Uplink view
   lists it once YAMCS has.

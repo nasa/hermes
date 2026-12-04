@@ -86,7 +86,7 @@ yamcs-grpc:
   Then pass `--yamcs-config-dir yamcs-config` along with `--yamcs-plugin-jars`.
 
 - With YAMCS security on, a client must send the same Basic or Bearer `authorization` header as for HTTP. Hermes
-  and yamcs-recorder send none.
+  and yamcs-recorder send Basic credentials when given a username.
 
 ## Try it
 
@@ -104,7 +104,7 @@ grpcurl -plaintext -import-path proto -proto yamcs/protobuf/processing/processin
 
 | Limit | Effect |
 | --- | --- |
-| No TLS, and it listens on every network interface | Traffic is unencrypted, and any machine that can reach the port can connect |
+| No TLS, and it listens on every network interface | Traffic, including Basic credentials, is unencrypted, and any machine that can reach the port can connect |
 | Slow clients are cut off | A client more than 8 MiB behind on a stream gets a `RESOURCE_EXHAUSTED` error |
 | Requests are limited to 128 MiB | A larger request fails with a `RESOURCE_EXHAUSTED` error. To change the limit, set `maxInboundMessageSize`, in bytes, in the `yamcs-grpc` section. |
 | Missing from YAMCS's connection list | `/api/http-traffic`, YAMCS's list of client connections, shows only HTTP clients |

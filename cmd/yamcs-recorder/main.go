@@ -46,6 +46,7 @@ const statsInterval = 30 * time.Second
 
 type config struct {
 	yamcs           string
+	yamcsUser       string
 	instance        string
 	processor       string
 	postgresql      string
@@ -56,6 +57,7 @@ type config struct {
 func main() {
 	var cfg config
 	flag.StringVar(&cfg.yamcs, "yamcs", "localhost:8091", "host:port of the yamcs-grpc plugin")
+	flag.StringVar(&cfg.yamcsUser, "yamcs-user", "", "YAMCS user to log in as; give the password in YAMCS_PASSWORD")
 	flag.StringVar(&cfg.instance, "instance", "fprime-project", "YAMCS instance to record")
 	flag.StringVar(&cfg.processor, "processor", "realtime", "YAMCS processor to subscribe to")
 	flag.StringVar(&cfg.postgresql, "postgresql", "", "TimescaleDB database URL; give the password in PGPASSWORD")
@@ -128,7 +130,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 		return err
 	}
 
-	conn, err := yamcs.Dial(cfg.yamcs)
+	conn, err := yamcs.Dial(cfg.yamcs, yamcs.WithLogin(cfg.yamcsUser, os.Getenv("YAMCS_PASSWORD")))
 	if err != nil {
 		return fmt.Errorf("failed to create YAMCS client: %w", err)
 	}

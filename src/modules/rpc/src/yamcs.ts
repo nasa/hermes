@@ -68,6 +68,18 @@ const yamcsDefinition = protoLoader.fromJSON(yamcsDescriptor as any, {
 const yamcsPackage = grpc.loadPackageDefinition(yamcsDefinition) as unknown as ProtoGrpcType & EventsProtoGrpcType & CommandsProtoGrpcType & InstancesProtoGrpcType
     & BucketsProtoGrpcType & FileTransferProtoGrpcType;
 
+// Logs every call in to YAMCS as username, with the Basic authorization header YAMCS's HTTP API takes. grpc-js won't
+// combine call credentials with insecure channel credentials, so we add the header to each call's metadata ourselves.
+function basicAuth(username: string, password: string): grpc.Interceptor {
+    const header = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+    return (options, nextCall) => new grpc.InterceptingCall(nextCall(options), {
+        start(metadata, listener, next) {
+            metadata.set('authorization', header);
+            next(metadata, listener);
+        },
+    });
+}
+
 /**
  * Client for the YAMCS API that the yamcs-grpc plugin serves over gRPC.
  */
@@ -80,34 +92,28 @@ export class YamcsClient {
     private readonly buckets: BucketsApiClient;
     private readonly fileTransfer: FileTransferApiClient;
 
-    constructor(address: string) {
+    /**
+     * Without a username, YAMCS runs our calls as its guest user, which it turns off when security is on.
+     */
+    constructor(address: string, username?: string, password = '') {
         const credentials = grpc.credentials.createInsecure();
+        const interceptors = username ? [basicAuth(username, password)] : [];
         this.processing = new yamcsPackage.yamcs.protobuf.processing.ProcessingApi(address, credentials, {
             // Ping after 5 quiet minutes so we notice a dead connection, as yamcs-recorder does.
             // The plugin, like any grpc-java server, closes the connection of a client that pings
             // more often than that.
             'grpc.keepalive_time_ms': 5 * 60 * 1000,
             'grpc.max_receive_message_length': 64 * 1024 * 1024,
+            interceptors,
         });
         // The other APIs share ProcessingApi's channel, so we only need to wait on and close processing.
-        this.mdb = new yamcsPackage.yamcs.protobuf.mdb.MdbApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
-        this.events = new yamcsPackage.yamcs.protobuf.events.EventsApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
-        this.commands = new yamcsPackage.yamcs.protobuf.commanding.CommandsApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
-        this.instances = new yamcsPackage.yamcs.protobuf.instances.InstancesApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
-        this.buckets = new yamcsPackage.yamcs.protobuf.buckets.BucketsApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
-        this.fileTransfer = new yamcsPackage.yamcs.protobuf.filetransfer.FileTransferApi(address, credentials, {
-            channelOverride: this.processing.getChannel(),
-        });
+        const shared = { channelOverride: this.processing.getChannel(), interceptors };
+        this.mdb = new yamcsPackage.yamcs.protobuf.mdb.MdbApi(address, credentials, shared);
+        this.events = new yamcsPackage.yamcs.protobuf.events.EventsApi(address, credentials, shared);
+        this.commands = new yamcsPackage.yamcs.protobuf.commanding.CommandsApi(address, credentials, shared);
+        this.instances = new yamcsPackage.yamcs.protobuf.instances.InstancesApi(address, credentials, shared);
+        this.buckets = new yamcsPackage.yamcs.protobuf.buckets.BucketsApi(address, credentials, shared);
+        this.fileTransfer = new yamcsPackage.yamcs.protobuf.filetransfer.FileTransferApi(address, credentials, shared);
     }
 
     waitForReady(timeoutMs: number): Promise<void> {

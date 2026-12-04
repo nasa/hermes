@@ -74,6 +74,8 @@ export interface Yamcs {
     processor: string;
     // Also include parameters directly in a top-level space system
     includeTopLevel?: boolean;
+    // YAMCS user to log in as. Without one, YAMCS runs our calls as its guest user.
+    username?: string;
 }
 
 export function hostYamcs(): Yamcs {

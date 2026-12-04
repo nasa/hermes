@@ -40,9 +40,10 @@ export interface YamcsEventSource {
 // events panel would start empty.
 const RECENT_EVENTS = 100;
 
-// The bucket we put a file in for YAMCS to uplink. Hermes sends no credentials, so YAMCS runs our calls as its guest
-// user, and creates the guest's bucket the first time we write to it.
-const UPLINK_BUCKET = 'user.guest';
+// The connect state. We prompt for the password, so it stays in memory and never reaches the settings.
+export interface YamcsState extends Settings.Yamcs {
+    password?: string;
+}
 
 /**
  * Whether a parameter sits directly in a top-level space system, YAMCS's
@@ -102,7 +103,7 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
         context: vscode.ExtensionContext,
         log: Hermes.Log,
         readonly client: Rpc.YamcsClient,
-        readonly state: Settings.Yamcs,
+        readonly state: YamcsState,
         readonly instances: readonly Instance[],
     ) {
         super(context, log);
@@ -124,12 +125,12 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
      * parameter subscriptions open later, when the first handler calls onYamcsParameters.
      */
     static async connect(
-        state: Settings.Yamcs,
+        state: YamcsState,
         context: vscode.ExtensionContext,
         log: Hermes.Log,
         token?: vscode.CancellationToken,
     ): Promise<Yamcs> {
-        const client = new Rpc.YamcsClient(state.address);
+        const client = new Rpc.YamcsClient(state.address, state.username, state.password);
 
         // If the user cancels while we wait on YAMCS, we reject right away rather than
         // waiting out the 5 s. Closing the client wouldn't do it, because grpc-js reopens
@@ -366,7 +367,7 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
     }
 
     /**
-     * Puts the file in UPLINK_BUCKET and has YAMCS uplink it, then checks the transfer every 250 ms, reporting the
+     * Puts the file in our user's bucket and has YAMCS uplink it, then checks the transfer every 250 ms, reporting the
      * bytes sent, until it finishes. COMPLETED only means fprime-yamcs sent every packet, not that the flight software
      * saved the file.
      */
@@ -377,8 +378,11 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
         }
         // fprime-yamcs reads the object when we create the transfer, so the next file with this name can replace it
         const objectName = path.basename(header.sourcePath);
-        await this.client.putObject(UPLINK_BUCKET, objectName, Buffer.concat(chunks));
-        let transfer = await this.client.upload(instance, UPLINK_BUCKET, objectName, header.destinationPath);
+        // Any YAMCS user may write to their own bucket, which YAMCS creates the first time we write to it. Without a
+        // username, YAMCS runs our calls as its guest user.
+        const bucket = `user.${this.state.username || 'guest'}`;
+        await this.client.putObject(bucket, objectName, Buffer.concat(chunks));
+        let transfer = await this.client.upload(instance, bucket, objectName, header.destinationPath);
         let reported = 0;
         for (; ;) {
             const sent = Number(transfer.sizeTransferred ?? 0);
@@ -415,7 +419,7 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
     }
 }
 
-export class YamcsBackendProvider implements BackendProvider<Settings.Yamcs> {
+export class YamcsBackendProvider implements BackendProvider<YamcsState> {
     type = "yamcs";
     title = "YAMCS";
     description = "Telemetry, events and commands straight from YAMCS";
@@ -426,7 +430,7 @@ export class YamcsBackendProvider implements BackendProvider<Settings.Yamcs> {
     // Address entered last, to prefill the next prompt
     private last?: Pick<Settings.Yamcs, 'address'>;
 
-    async promptForState(): Promise<Settings.Yamcs | null> {
+    async promptForState(): Promise<YamcsState | null> {
         const defaults = { ...Settings.hostYamcs(), ...this.last };
         const address = await vscode.window.showInputBox({
             title: "YAMCS gRPC address",
@@ -437,11 +441,21 @@ export class YamcsBackendProvider implements BackendProvider<Settings.Yamcs> {
             return null;
         }
         this.last = { address };
-        return { ...defaults, address };
+        if (!defaults.username) {
+            return { ...defaults, address };
+        }
+        const password = await vscode.window.showInputBox({
+            title: `YAMCS password for ${defaults.username}`,
+            password: true,
+        });
+        if (password === undefined) {
+            return null;
+        }
+        return { ...defaults, address, password };
     }
 
     provideBackendApi(
-        state: Settings.Yamcs,
+        state: YamcsState,
         context: vscode.ExtensionContext,
         log: Hermes.Log,
         token?: vscode.CancellationToken
