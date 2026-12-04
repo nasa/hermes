@@ -182,6 +182,17 @@ written `<target> <file> <destination>`, with `<file>` relative to the first wor
 - Stopping an `uplink` cell skips its later files. fprime-yamcs still sends the current one, and the Uplink view
   lists it once YAMCS has.
 
+### Download files
+
+The **Downlink** view in the Hermes sidebar lists the files the flight software has downlinked, which fprime-yamcs keeps
+in a `fprimeFilesIn` bucket for each instance. Click a file to open it, or hover over it and click **Save As...** to
+save it. Click **Refresh** to see files downlinked since the view last loaded.
+
+- The view only lists finished files, so files still arriving and failed downlinks don't appear.
+- Hermes can't open or save a file over 64 MiB.
+- On Linux, downlinks of a few hundred KB or more fail their checksum unless the YAMCS host has a bigger UDP receive
+  buffer, for example `sudo sysctl -w net.core.rmem_default=16777216 net.core.rmem_max=16777216`.
+
 ## Develop
 
 ```sh

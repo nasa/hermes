@@ -24,6 +24,7 @@ import { ShellScriptLanguageProvider } from './kernels/shellscript';
 import { PythonLanguageProvider } from './kernels/python';
 import { UplinkLanguageProvider } from './kernels/uplink';
 import { YamcsLanguage, YamcsNotebookLanguageProvider } from './kernels/yamcs';
+import { DownlinkProvider } from './components/DownlinkViewer';
 import { UplinkProvider } from './components/UplinkViewer';
 import { VscodeApi } from './api';
 import { HermesDictionaryProvider } from './api/Offline';
@@ -37,6 +38,7 @@ export class VscodeHermes implements CoreApi {
     private telemetryPlotPanel?: TelemetryPlotPanel;
     private connectionViewer?: ConnectionViewer;
     private uplinkProvider?: UplinkProvider;
+    private downlinkProvider?: DownlinkProvider;
 
     private notebookLanguages: NotebookLanguageManager;
     private dictionaryStatus: Map<string, DictionaryLanguageItem>;
@@ -86,6 +88,7 @@ export class VscodeHermes implements CoreApi {
         // Viewers
         this.connectionViewer = new ConnectionViewer(this.extensionPath, this.api, this);
         this.uplinkProvider = new UplinkProvider(this.api);
+        this.downlinkProvider = new DownlinkProvider(this.api);
         this.eventPanel = new EventPanel(this.api, this.extensionPath);
         this.telemetryDb = new TelemetryDatabase(this.api);
         this.telemetryTablePanel = new TelemetryTablePanel(this.telemetryDb, this.extensionPath);
@@ -121,6 +124,7 @@ export class VscodeHermes implements CoreApi {
             this.telemetryTablePanel,
             this.telemetryPlotPanel,
             this.connectionViewer,
+            this.downlinkProvider,
 
             this.registerNotebookType("hermes.notebook"),
             this.registerNotebookType("jupyter-notebook"),
@@ -160,6 +164,10 @@ export class VscodeHermes implements CoreApi {
         if (this.uplinkProvider) {
             this.log.info('Refreshing uplink provider');
             this.uplinkProvider.refresh();
+        }
+        if (this.downlinkProvider) {
+            this.log.info('Refreshing downlink provider');
+            this.downlinkProvider.refresh();
         }
 
         // Reload external dictionaries from all providers

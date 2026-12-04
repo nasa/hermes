@@ -48,6 +48,16 @@
         ],
         "commands": [
             {
+                "command": "hermes.downlink.refresh",
+                "title": "Refresh",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "hermes.downlink.save",
+                "title": "Save As...",
+                "icon": "$(save-as)"
+            },
+            {
                 "command": "hermes.uplink.add",
                 "title": "Open File to Uplink",
                 "icon": "$(plus)"
@@ -155,9 +165,20 @@
                     "id": "hermes.uplink",
                     "name": "Uplink",
                     "icon": "$(radio-tower)"
+                },
+                {
+                    "id": "hermes.downlink",
+                    "name": "Downlink",
+                    "icon": "$(cloud-download)"
                 }
             ]
         },
+        "viewsWelcome": [
+            {
+                "view": "hermes.downlink",
+                "contents": "Files the flight software downlinks are listed here while Hermes is in YAMCS mode."
+            }
+        ],
         "menus": {
             "view/title": [
                 {
@@ -169,6 +190,11 @@
                     "command": "hermes.uplink.add",
                     "when": "view == hermes.uplink",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "hermes.downlink.refresh",
+                    "when": "view == hermes.downlink",
+                    "group": "navigation"
                 }
             ],
             "notebook/toolbar": [
@@ -205,9 +231,22 @@
                     "command": "hermes.uplink.delete",
                     "when": "view == hermes.uplink && viewItem == hermes.uplink.pending",
                     "group": "inline"
+                },
+                {
+                    "command": "hermes.downlink.save",
+                    "when": "view == hermes.downlink && viewItem == hermes.downlink.file",
+                    "group": "inline"
                 }
             ],
             "commandPalette": [
+                {
+                    "command": "hermes.downlink.refresh",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.downlink.save",
+                    "when": "false"
+                },
                 {
                     "command": "hermes.uplink.start",
                     "when": "false"

@@ -20,6 +20,7 @@ nav = [
         "vscode/notebooks.md",
         "vscode/telemetry-and-events.md",
         "vscode/upload-files.md",
+        "vscode/download-files.md",
     ] },
     { "Architecture" = [
         "arch/core-concepts.md",
