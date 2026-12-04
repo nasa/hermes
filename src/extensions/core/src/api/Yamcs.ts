@@ -345,7 +345,8 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
     }
 
     // Uplinks the file, and once YAMCS finishes, adds it to the uploads the Uplink view lists, with the error if it
-    // failed. fprime-yamcs can't cancel a transfer, so cancelling only stops us waiting, and we still list the upload.
+    // failed. Cancelling stops us waiting at once, and we list the upload when YAMCS has cancelled it, or when it
+    // completes if YAMCS can't cancel it.
     private uplink(instance: string, header: Hermes.FileHeader, file: Readable, progress: vscode.Progress<number>, token?: vscode.CancellationToken): Promise<void> {
         const timeStart = new Date();
         const list = (error: string) => {
@@ -360,11 +361,8 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
             });
             this.uplinksChanged.fire({ uplinkCompleted: [...this.uplinks] });
         };
-        const sent = this.transfer(instance, header, file, progress);
-        // Stopping the cell leaves this upload running, so we warn about it while it runs
-        const onStop = token?.onCancellationRequested(() => vscode.window.showWarningMessage(
-            `Stopping the cell doesn't stop uploading ${path.basename(header.sourcePath)}. YAMCS keeps sending it until it finishes.`));
-        sent.then(() => list(''), (err: Error) => list(err.message)).finally(() => onStop?.dispose());
+        const sent = this.transfer(instance, header, file, progress, token);
+        sent.then(() => list(''), (err: Error) => list(err.message));
         return cancellable(sent, token);
     }
 
@@ -373,7 +371,7 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
      * bytes sent, until it finishes. COMPLETED only means fprime-yamcs sent every packet, not that the flight software
      * saved the file.
      */
-    private async transfer(instance: string, header: Hermes.FileHeader, file: Readable, progress: vscode.Progress<number>): Promise<void> {
+    private async transfer(instance: string, header: Hermes.FileHeader, file: Readable, progress: vscode.Progress<number>, token?: vscode.CancellationToken): Promise<void> {
         const chunks: Buffer[] = [];
         for await (const chunk of file) {
             chunks.push(chunk);
@@ -381,20 +379,34 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
         // fprime-yamcs reads the object when we create the transfer, so the next file with this name can replace it
         const objectName = path.basename(header.sourcePath);
         await this.client.putObject(UPLINK_BUCKET, objectName, Buffer.concat(chunks));
+        // We check for a stopped cell before creating the transfer, since fprime-yamcs starts sending it at once
+        if (token?.isCancellationRequested) {
+            throw new Error('Cancelled');
+        }
         let transfer = await this.client.upload(instance, UPLINK_BUCKET, objectName, header.destinationPath);
+        // Stopping the cell asks YAMCS to cancel the upload. Upstream fprime-yamcs refuses, so then we warn that the upload
+        // keeps going. If the cell was stopped while YAMCS created the transfer, the token is already cancelled, and VS
+        // Code calls the listener as soon as we add it.
+        const id = transfer.id!;
+        const onCancel = token?.onCancellationRequested(() => this.client.cancelTransfer(instance, id).catch(() => vscode.window.showWarningMessage(
+            `Stopping the cell doesn't stop uploading ${objectName}. YAMCS keeps sending it until it finishes.`)));
         let reported = 0;
-        for (; ;) {
-            const sent = Number(transfer.sizeTransferred ?? 0);
-            progress.report(sent - reported);
-            reported = sent;
-            if (transfer.state === 'COMPLETED') {
-                return;
+        try {
+            for (; ;) {
+                const sent = Number(transfer.sizeTransferred ?? 0);
+                progress.report(sent - reported);
+                reported = sent;
+                if (transfer.state === 'COMPLETED') {
+                    return;
+                }
+                if (transfer.state === 'FAILED') {
+                    throw new Error(`YAMCS could not uplink ${objectName}: ${transfer.failureReason}`);
+                }
+                await delay(250);
+                transfer = await this.client.getTransfer(instance, id);
             }
-            if (transfer.state === 'FAILED') {
-                throw new Error(`YAMCS could not uplink ${objectName}: ${transfer.failureReason}`);
-            }
-            await delay(250);
-            transfer = await this.client.getTransfer(instance, transfer.id!);
+        } finally {
+            onCancel?.dispose();
         }
     }
 

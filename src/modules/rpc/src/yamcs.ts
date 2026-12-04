@@ -415,6 +415,12 @@ export class YamcsClient {
         });
     }
 
+    cancelTransfer(instance: string, id: string): Promise<void> {
+        return new Promise((resolve, reject) => {
+            this.fileTransfer.CancelTransfer({ instance, id }, (err) => err ? reject(err) : resolve());
+        });
+    }
+
     close() {
         this.processing.close();
     }

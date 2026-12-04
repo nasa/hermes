@@ -1718,11 +1718,12 @@ describe('YAMCS commands', () => {
         api.dispose();
     });
 
-    test('warns that a stopped uplink keeps going, and lists it once YAMCS finishes it', async () => {
+    test('cancels a stopped uplink, and lists it once YAMCS has cancelled it', async () => {
         const { api, fsw } = await backend();
         jest.spyOn(YamcsClient.prototype, 'putObject').mockResolvedValue(undefined);
         const upload = jest.spyOn(YamcsClient.prototype, 'upload').mockResolvedValue({ id: '7', state: 'RUNNING', sizeTransferred: '0' });
         const getTransfer = jest.spyOn(YamcsClient.prototype, 'getTransfer').mockResolvedValue({ id: '7', state: 'RUNNING', sizeTransferred: '4' });
+        const cancelTransfer = jest.spyOn(YamcsClient.prototype, 'cancelTransfer').mockResolvedValue(undefined);
         const listed = jest.fn();
         api.onFileTransfer(listed);
         const stop = tokenSource();
@@ -1731,12 +1732,30 @@ describe('YAMCS commands', () => {
         await waitFor(() => upload.mock.calls.length, 1000);
         stop.cancel();
         await expect(uplink).rejects.toThrow('Cancelled');
+        expect(cancelTransfer).toHaveBeenCalledWith('fprime-project', '7');
         expect(listed).not.toHaveBeenCalled();
-        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("doesn't stop uploading"));
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
 
-        getTransfer.mockResolvedValue({ id: '7', state: 'COMPLETED', sizeTransferred: '10' });
+        getTransfer.mockResolvedValue({ id: '7', state: 'FAILED', failureReason: 'cancelled', sizeTransferred: '4' });
         await waitFor(() => listed.mock.calls.length, 1000);
-        expect(listed).toHaveBeenLastCalledWith({ uplinkCompleted: [expect.objectContaining({ error: '' })] });
+        expect(listed).toHaveBeenLastCalledWith({ uplinkCompleted: [expect.objectContaining({ error: 'YAMCS could not uplink hello.txt: cancelled' })] });
+        api.dispose();
+    });
+
+    test('warns that a stopped uplink keeps going when YAMCS refuses to cancel it', async () => {
+        const { api, fsw } = await backend();
+        jest.spyOn(YamcsClient.prototype, 'putObject').mockResolvedValue(undefined);
+        const upload = jest.spyOn(YamcsClient.prototype, 'upload').mockResolvedValue({ id: '7', state: 'RUNNING', sizeTransferred: '0' });
+        jest.spyOn(YamcsClient.prototype, 'getTransfer').mockResolvedValue({ id: '7', state: 'RUNNING', sizeTransferred: '4' });
+        jest.spyOn(YamcsClient.prototype, 'cancelTransfer').mockRejectedValue(new Error('Transfer cannot be cancelled'));
+        const stop = tokenSource();
+
+        const uplink = fsw.uplink!(header, Readable.from([]), { report: () => { } }, stop.token);
+        await waitFor(() => upload.mock.calls.length, 1000);
+        stop.cancel();
+        await expect(uplink).rejects.toThrow('Cancelled');
+        await waitFor(() => jest.mocked(vscode.window.showWarningMessage).mock.calls.length, 1000);
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("doesn't stop uploading hello.txt"));
         api.dispose();
     });
 });
