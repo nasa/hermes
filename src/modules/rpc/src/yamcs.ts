@@ -10,6 +10,10 @@ import type { ProtoGrpcType as BucketsProtoGrpcType } from './proto/yamcs/bucket
 import type { ProtoGrpcType as FileTransferProtoGrpcType } from './proto/yamcs/filetransfer';
 import type { Value as ArgumentValue } from './proto/yamcs/google/protobuf/Value';
 import type { BucketsApiClient } from './proto/yamcs/yamcs/protobuf/buckets/BucketsApi';
+import type { ListBucketsResponse__Output } from './proto/yamcs/yamcs/protobuf/buckets/ListBucketsResponse';
+import type { ListObjectsResponse__Output } from './proto/yamcs/yamcs/protobuf/buckets/ListObjectsResponse';
+import type { ObjectInfo__Output } from './proto/yamcs/yamcs/protobuf/buckets/ObjectInfo';
+import type { HttpBody__Output } from './proto/yamcs/yamcs/api/HttpBody';
 import type { CommandHistoryEntry__Output } from './proto/yamcs/yamcs/protobuf/commanding/CommandHistoryEntry';
 import type { CommandsApiClient } from './proto/yamcs/yamcs/protobuf/commanding/CommandsApi';
 import type { IssueCommandResponse__Output } from './proto/yamcs/yamcs/protobuf/commanding/IssueCommandResponse';
@@ -362,6 +366,37 @@ export class YamcsClient {
         await new Promise((resolve, reject) => {
             this.buckets.UploadObject({ bucketName: bucket, objectName, data: { data } }, (err, res) => err ? reject(err) : resolve(res));
         });
+    }
+
+    /**
+     * The names of every bucket on the server
+     */
+    async listBuckets(): Promise<string[]> {
+        const res = await new Promise<ListBucketsResponse__Output>((resolve, reject) => {
+            this.buckets.ListBuckets({}, (err, res) => err ? reject(err) : resolve(res!));
+        });
+        return (res.buckets ?? []).map((b) => b.name!);
+    }
+
+    /**
+     * Every object in bucket, including those with a '/' in their name
+     */
+    async listObjects(bucket: string): Promise<ObjectInfo__Output[]> {
+        const res = await new Promise<ListObjectsResponse__Output>((resolve, reject) => {
+            this.buckets.ListObjects({ bucketName: bucket }, (err, res) => err ? reject(err) : resolve(res!));
+        });
+        return res.objects ?? [];
+    }
+
+    /**
+     * The contents of objectName in bucket. YAMCS sends it in one message, so
+     * a file over the 64 MiB we accept fails.
+     */
+    async getObject(bucket: string, objectName: string): Promise<Buffer> {
+        const res = await new Promise<HttpBody__Output>((resolve, reject) => {
+            this.buckets.GetObject({ bucketName: bucket, objectName }, (err, res) => err ? reject(err) : resolve(res!));
+        });
+        return res.data ?? Buffer.alloc(0);
     }
 
     /**
