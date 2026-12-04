@@ -78,7 +78,7 @@ jest.mock('vscode', () => {
             registerSignatureHelpProvider: none, registerDocumentLinkProvider: none, registerDefinitionProvider: none,
             registerCodeLensProvider: none, registerCodeActionsProvider: none, registerDocumentSemanticTokensProvider: none,
         },
-        SemanticTokensBuilder: class { },
+        SemanticTokensBuilder: class { push() { } },
         SemanticTokensLegend: class { },
         // FswNotebookLanguageProvider and CommandStatuses call the entries below
         commands: {
@@ -103,6 +103,9 @@ jest.mock('vscode', () => {
                 this.end = { line: endLine, character: endCharacter };
             }
         },
+        // As in VS Code, a diagnostic is an error unless it says otherwise
+        Diagnostic: class { severity = 0; constructor(readonly range: unknown, readonly message: string) { } },
+        DiagnosticSeverity: { Error: 0 },
         NotebookCellOutput: class { constructor(readonly items: unknown[]) { } },
         // As in VS Code, an output item holds its text as bytes
         NotebookCellOutputItem: { text: (value: string) => ({ data: Buffer.from(value) }) },
@@ -138,7 +141,7 @@ import { TelemetryDatabase } from '../src/components/TelemetryViewer';
 import { yamcsEventRows } from '../src/components/yamcsEvents';
 import { NotebookController } from '../src/notebook/NotebookController';
 import { leaves, splitName } from '../src/components/yamcsRows';
-import { argumentValue, commandComplete, commandSent, commandState, Verifier, yamcsDictionary } from '../src/api/yamcsCommands';
+import { argumentValue, commandComplete, commandSent, commandState, Verifier, yamcsArguments, yamcsDictionary } from '../src/api/yamcsCommands';
 import { YamcsLanguage } from '../src/kernels/yamcs';
 import { buildLinks, healthy, LinkHealth } from '../src/api/yamcsLinks';
 
@@ -866,7 +869,7 @@ describe('yamcsDictionary', () => {
         expect(def?.opcode).toBeUndefined();
     });
 
-    test('converts nested arrays, structs, enums, floats and odd-width integers', () => {
+    test('converts nested arrays, structs, enums, floats, odd-width integers, and binary and time as text', () => {
         const def = command(sectionConfigs, []).def;
         const outer = def.arguments[0].type as Def.ArrayType;
         const inner = outer.type as Def.ArrayType;
@@ -881,6 +884,9 @@ describe('yamcsDictionary', () => {
 
         const float = { ...noOpString, argument: [{ name: 'seed', type: { engType: 'float', dataEncoding: { sizeInBits: 32 } } }] };
         expect(command(float, []).def.arguments[0].type).toEqual({ kind: Def.TypeKind.f32 });
+
+        const text = { ...noOpString, argument: [{ name: 'data', type: { engType: 'binary' } }, { name: 'at', type: { engType: 'time' } }] };
+        expect(command(text, []).def.arguments.map((a) => a.type)).toEqual([{ kind: Def.TypeKind.string }, { kind: Def.TypeKind.string }]);
     });
 
     test('keeps a range with one end, taking the other from the width', () => {
@@ -923,29 +929,46 @@ describe('yamcsDictionary', () => {
     });
 
     test('marks a command whose arguments it cannot convert', () => {
-        const timed = { ...noOpString, argument: [{ name: 'at', type: { engType: 'time', name: 'Time' } }] };
-        expect(command(timed, []).def.metadata?.error).toBe('Time has engType time, which isn\'t supported');
+        const grid = { engType: 'integer[]', name: 'Grid', dimensions: [{ fixedValue: '2' }, { fixedValue: '2' }], elementType: unsigned(8) };
+        const gridded = { ...noOpString, argument: [{ name: 'cells', type: grid }] };
+        expect(command(gridded, []).def.metadata?.error).toBe('Grid isn\'t a fixed-size array with one dimension, which isn\'t supported');
     });
 });
 
 describe('YamcsLanguage', () => {
-    // A YAMCS language that gives the qualified name of the command on each line of a cell, parsed with the
-    // dictionary of an instance that has the given commands
+    // A YAMCS language that parses each line of a cell with the dictionary of an instance that has the given commands
     class Parsed extends YamcsLanguage {
-        commandsOn(commands: YamcsCommandInfo[], ...lines: string[]) {
+        private cell(lines: string[]) {
             const lineAt = (line: number | vscode.Position) => ({ text: lines[Number(line)], lineNumber: Number(line) } as vscode.TextLine);
-            const document: Partial<vscode.TextDocument> = { lineCount: lines.length, lineAt };
-            const dictionary = Dictionary.fromProto(yamcsDictionary('instance', commands));
-            return this.parse(document as vscode.TextDocument, dictionary, new NextTokenExpression())
-                .map((expr) => expr.def?.metadata?.qualifiedName);
+            const document: Partial<vscode.TextDocument> = { uri: { toString: () => 'cell' } as vscode.Uri, version: 1, lineCount: lines.length, lineAt };
+            return document as vscode.TextDocument;
+        }
+
+        expressionsOn(commands: YamcsCommandInfo[], ...lines: string[]) {
+            return this.parse(this.cell(lines), Dictionary.fromProto(yamcsDictionary('instance', commands)), new NextTokenExpression());
+        }
+
+        // The qualified name of the command on each line
+        commandsOn(commands: YamcsCommandInfo[], ...lines: string[]) {
+            return this.expressionsOn(commands, ...lines).map((expr) => expr.def?.metadata?.qualifiedName);
+        }
+
+        // The problems the editor reports for the cell
+        async problemsOn(commands: YamcsCommandInfo[], ...lines: string[]) {
+            let problems: vscode.Diagnostic[] = [];
+            this.diagnostics = { set: (_uri: vscode.Uri, reported: vscode.Diagnostic[]) => { problems = reported; } } as Partial<vscode.DiagnosticCollection> as vscode.DiagnosticCollection;
+            this.dictionaryProvider.active = Dictionary.fromProto(yamcsDictionary('instance', commands));
+            await this.get(this.cell(lines));
+            return problems.map((problem) => problem.message);
         }
     }
 
+    const item: Partial<DictionaryLanguageItem> = {
+        api: { onDictionaryChange: () => ({ dispose: () => { } }) } as Partial<Hermes.Api> as Hermes.Api,
+        onDictionaryChanged: () => ({ dispose: () => { } }),
+    };
+
     test('finds a command without its top-level space system when the instance has only one', () => {
-        const item: Partial<DictionaryLanguageItem> = {
-            api: { onDictionaryChange: () => ({ dispose: () => { } }) } as Partial<Hermes.Api> as Hermes.Api,
-            onDictionaryChanged: () => ({ dispose: () => { } }),
-        };
         const yamcs = new Parsed(item as DictionaryLanguageItem);
         const refNoOp = { name: 'CMD_NO_OP', qualifiedName: '/Ref_Ref/CdhCore/cmdDisp/CMD_NO_OP' };
         const bigDataNoOp = { name: 'CMD_NO_OP', qualifiedName: '/BigData_YamcsDeployment/CdhCore/cmdDisp/CMD_NO_OP' };
@@ -956,6 +979,21 @@ describe('YamcsLanguage', () => {
         expect(yamcs.commandsOn([bigDataNoOp], 'CdhCore/cmdDisp/CMD_NO_OP')).toEqual([bigDataNoOp.qualifiedName]);
         // When the instance has two top-level space systems, a line has to name the one it means
         expect(yamcs.commandsOn([refNoOp, switchVoltageOn], 'CdhCore/cmdDisp/CMD_NO_OP')).toEqual([undefined]);
+        yamcs.dispose();
+    });
+
+    test('lets a line leave out trailing arguments that have a default, and sends only the arguments it has', async () => {
+        const yamcs = new Parsed(item as DictionaryLanguageItem);
+        const setMode = {
+            name: 'SET_MODE', qualifiedName: '/S/SET_MODE',
+            argument: [{ name: 'mode', type: unsigned(8) }, { name: 'state', type: enabled, initialValue: 'ENABLED' }],
+        };
+        const [full, short, empty] = yamcs.expressionsOn([setMode], 'SET_MODE 1 DISABLED', 'SET_MODE 1', 'SET_MODE');
+        expect(yamcsArguments(full.parse())).toEqual({ mode: { numberValue: 1 }, state: { stringValue: 'DISABLED' } });
+        expect(yamcsArguments(short.parse())).toEqual({ mode: { numberValue: 1 } });
+        expect(await yamcs.problemsOn([setMode], 'SET_MODE 1')).toEqual([]);
+        // mode has no default, so a line still has to give it
+        expect(() => empty.parse()).toThrow('Expected 2 arguments but got 0');
         yamcs.dispose();
     });
 });

@@ -35,7 +35,11 @@ Add a code cell, then click the language name at the bottom right of the cell to
 
 Write one command per line: its qualified name, then its arguments, separated by spaces or commas. Write a struct
 argument as its members' values and an array argument as its elements' values, in order, with no brackets. An F Prime
-`bool` is an enumeration in fprime-yamcs, so write it as `True` or `False`. A `#` outside a string starts a comment, so a line can end with one. The
+`bool` is an enumeration in fprime-yamcs, so write it as `True` or `False`. Write a binary argument as hex, like
+`cafe01`, and a time argument as a UTC time in ISO 8601, like `2026-12-03T12:00:00Z`. A line can leave out its last
+arguments when the mission database gives them defaults, and YAMCS fills those in, as long as the first argument it
+leaves out isn't a struct or an array. Hovering over an argument shows its default. A `#` outside a string starts a
+comment, so a line can end with one. The
 examples on this page use the Ref deployment from the [Quick Start](../getting-started/quick-start.md), whose commands
 sit under `/Ref_Ref`.
 
