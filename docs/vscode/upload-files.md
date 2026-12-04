@@ -52,8 +52,11 @@ sequence has on the spacecraft. Running the command doesn't compile or upload it
 - A finished upload means fprime-yamcs sent every packet. F Prime's `FileReceived` event, in the
   [events panel](telemetry-and-events.md#events-panel), tells you the flight software saved the file.
 - The deployment decides which destination paths it accepts. The Ref deployment saves files only under `/tmp/uplink/`.
-- Hermes keeps every upload in YAMCS's `user.guest` bucket, which holds 100 MiB in all. Once it fills, uploads fail
-  until you delete old files from it in yamcs-web.
+- Hermes keeps every upload in the YAMCS bucket of the user it [logs in as](connect.md#settings), `user.<username>`, or
+  `user.guest` without a username. The bucket holds 100 MiB in all. Once it fills, uploads fail until you delete old
+  files from it in yamcs-web.
+- With `username` set, uploads to a server with security off fail with `NOT_FOUND`. That server runs every call as its
+  guest user, and YAMCS creates only the bucket of the user making the call. Leave `username` unset for such a server.
 - fprime-yamcs sends one file at a time, at about 20 KiB/s.
 - You can't cancel an upload. Stopping an uplink cell skips its remaining files, but fprime-yamcs still sends the one in
   progress, and the Uplink view lists it once YAMCS finishes sending it.

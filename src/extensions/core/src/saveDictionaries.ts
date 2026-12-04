@@ -13,10 +13,11 @@ async function main() {
     const { values } = parseArgs({
         options: {
             address: { type: 'string', default: 'localhost:8091' },
+            username: { type: 'string' },
             out: { type: 'string', default: '.' },
         },
     });
-    const client = new Rpc.YamcsClient(values.address);
+    const client = new Rpc.YamcsClient(values.address, values.username, process.env.YAMCS_PASSWORD);
     try {
         await client.waitForReady(5000).catch((err) => {
             throw new Error(`Could not connect to YAMCS at ${values.address}: ${err}`, { cause: err });

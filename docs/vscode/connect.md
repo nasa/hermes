@@ -14,12 +14,16 @@ Hermes reaches the flight software through YAMCS, a mission control server. Herm
 
 Hermes connects through the [yamcs-grpc plugin](https://github.com/nasa/hermes/tree/main/yamcs-grpc-plugin), which
 runs inside YAMCS and listens on port 8091. The [Quick Start](../getting-started/quick-start.md) starts YAMCS with it.
-Hermes sends no credentials, so a YAMCS server that requires a login refuses it with `UNAUTHENTICATED`.
+If the server has YAMCS security on, set `username` in the [settings](#settings) before you connect. fprime-yamcs's
+event process can't log in yet, so on such a server YAMCS gets no F Prime events.
 
 1. Click **Hermes: Offline** in the status bar at the bottom of the window, or run **Hermes: Change Backend Mode**
    from the command palette. Hermes calls the server it connects to a backend.
 2. Pick **YAMCS**.
 3. Enter the plugin's address. The prompt starts with `localhost:8091`.
+4. If you set `username`, enter its password. **Hermes: Reconnect to Backend** sends the same password again, so to
+   fix a mistyped one, pick **YAMCS** again. The plugin doesn't use TLS, so the password crosses the network
+   unencrypted.
 
 Hermes connects to every running YAMCS [instance](../arch/core-concepts.md#yamcs-terms) that has a `realtime`
 processor, or the processor you [set](#settings). The status bar then shows **Hermes: YAMCS** and the plugin's
@@ -59,6 +63,7 @@ To change how Hermes connects, set keys in the `hermes.host.yamcs` setting. For 
 | `address` | `localhost:8091` | The yamcs-grpc plugin's `host:port`, which the connect prompt starts with |
 | `processor` | `realtime` | The processor Hermes subscribes to and sends commands through, in every instance |
 | `includeTopLevel` | `false` | Whether the telemetry table also shows parameters directly under the top-level path, such as `/Ref_Ref/FPrimeTime`. fprime-yamcs puts F Prime packet header fields there. |
+| `username` | None | The YAMCS user Hermes logs in as. Without it, YAMCS runs Hermes's calls as its guest user, which a server with security on doesn't have. Leave it unset for a server with security off, or uploads fail with `NOT_FOUND`. |
 
 ## Dictionaries
 
@@ -106,7 +111,8 @@ node save-dictionaries.js --address localhost:8091 --out dictionaries
 
 This writes one `.dictionary.pb` file per running instance into `dictionaries`. Load each one with **Hermes
 dictionary** as [above](#load-or-delete-a-dictionary). Without the options, the script uses `localhost:8091` and the
-current folder. In a clone of this repository, `yarn save-dictionaries` builds and runs the same script.
+current folder. If YAMCS has security on, add `--username <user>` and give the password in `YAMCS_PASSWORD`. In a
+clone of this repository, `yarn save-dictionaries` builds and runs the same script.
 
 ## Cells in Offline mode
 
