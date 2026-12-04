@@ -361,7 +361,10 @@ export class Yamcs extends Offline implements YamcsParameterSource, YamcsEventSo
             this.uplinksChanged.fire({ uplinkCompleted: [...this.uplinks] });
         };
         const sent = this.transfer(instance, header, file, progress);
-        sent.then(() => list(''), (err: Error) => list(err.message));
+        // Stopping the cell leaves this upload running, so we warn about it while it runs
+        const onStop = token?.onCancellationRequested(() => vscode.window.showWarningMessage(
+            `Stopping the cell doesn't stop uploading ${path.basename(header.sourcePath)}. YAMCS keeps sending it until it finishes.`));
+        sent.then(() => list(''), (err: Error) => list(err.message)).finally(() => onStop?.dispose());
         return cancellable(sent, token);
     }
 
