@@ -73,7 +73,8 @@ PGPASSWORD=password ./yamcs-recorder --instance fprime-project \
 | `--postgresql ...` | Says where TimescaleDB is. Keep `sslmode=disable`. Without it the recorder requires TLS, and the compose TimescaleDB has none. |
 | `--otlp localhost:4317` | Sends events to the collector over OTLP, OpenTelemetry's protocol. Leave it out to record telemetry only. |
 
-The recorder connects to the yamcs-grpc plugin at `localhost:8091` unless you pass `--yamcs`. Its README lists
+The recorder connects to the yamcs-grpc plugin at `localhost:8091` unless you pass `--yamcs`. If YAMCS has security
+on, also pass `--yamcs-user` and give that user's password in `YAMCS_PASSWORD`. Its README lists
 [every flag](https://github.com/nasa/hermes/blob/main/cmd/yamcs-recorder/README.md#run).
 
 ## Run it from YAMCS
@@ -122,6 +123,8 @@ entry that is already there:
   where you start fprime-yamcs. YAMCS passes its environment on to the recorder.
 - If you set a port other than 8091 under `yamcs-grpc` in the same file, add `--yamcs, localhost:<port>` to the
   `command` list.
+- If YAMCS has security on, add `--yamcs-user, <user>` to the `command` list and `YAMCS_PASSWORD: <password>` under
+  `environment`.
 - One recorder records one instance. To record more than one, add one entry per instance, each with its own `name` and
   `--instance`.
 

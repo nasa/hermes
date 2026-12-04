@@ -35,6 +35,7 @@ Set `--instance` to your YAMCS instance: `fprime-project` under fprime-yamcs, or
 | Flag | Default | Sets |
 | --- | --- | --- |
 | `--yamcs` | `localhost:8091` | `host:port` of the yamcs-grpc plugin |
+| `--yamcs-user` | Unset: YAMCS's guest user | YAMCS user to log in as, when YAMCS security is on. Give the password in `YAMCS_PASSWORD`. The plugin doesn't use TLS, so it crosses the network unencrypted. |
 | `--instance` | `fprime-project` | YAMCS instance to record |
 | `--processor` | `realtime` | YAMCS processor to subscribe to |
 | `--postgresql` | Required | TimescaleDB database URL. Give the password in `PGPASSWORD`. |
@@ -107,7 +108,6 @@ or worse:
 | When | What happens |
 | --- | --- |
 | YAMCS or TimescaleDB is unreachable at start, YAMCS stops, or the instance restarts | The recorder exits non-zero. Run it under a supervisor that restarts it. |
-| YAMCS requires a login | The recorder can't subscribe, because it sends no credentials. |
 | The recorder isn't running | Nothing is recorded. The recorder doesn't read missed values or events from the YAMCS archive later. |
 | Two recorders record one instance, for example one run by hand next to one that YAMCS's ProcessRunner starts | TimescaleDB stores each value twice, since `parameter_values` has no unique key. |
 | TimescaleDB is slower than YAMCS sends | Each write stores every message waiting for it, so writes grow as TimescaleDB slows. If 1024 messages are queued behind the write in progress, the recorder stops reading and the yamcs-grpc plugin holds newer ones. Once those pass 8 MiB, the plugin drops them and ends the subscription, and the recorder exits. `queued_messages` on the `recorder stats` log line, logged every 30 seconds, shows how many are queued, out of 1024. |

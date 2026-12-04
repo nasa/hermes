@@ -5,6 +5,7 @@ package yamcs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -24,8 +25,8 @@ import (
 
 // Dial sets up a connection to the yamcs-grpc plugin at addr (host:port). The
 // connection opens on first use.
-func Dial(addr string) (*grpc.ClientConn, error) {
-	return grpc.NewClient(addr,
+func Dial(addr string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	return grpc.NewClient(addr, append(opts,
 		// The plugin doesn't use TLS.
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<20)),
@@ -33,8 +34,28 @@ func Dial(addr string) (*grpc.ClientConn, error) {
 		// The plugin, like any grpc-java server, closes the connection of a client
 		// that pings more often than that.
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 5 * time.Minute}),
-	)
+	)...)
 }
+
+// WithLogin logs every call in to YAMCS as user, with the Basic authorization
+// header YAMCS's HTTP API takes. Without a user, YAMCS runs our calls as its
+// guest user, which it turns off when security is on.
+func WithLogin(user, password string) grpc.DialOption {
+	if user == "" {
+		return grpc.EmptyDialOption{}
+	}
+	return grpc.WithPerRPCCredentials(basicAuth{user, password})
+}
+
+type basicAuth struct{ user, password string }
+
+func (a basicAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(a.user+":"+a.password))}, nil
+}
+
+// grpc-go only sends credentials over a plaintext connection when they say they
+// don't need TLS.
+func (basicAuth) RequireTransportSecurity() bool { return false }
 
 // RecordedParameters returns the full names of instance's TELEMETERED
 // parameters, the ones YAMCS decodes from telemetry, and its LOCAL parameters,
