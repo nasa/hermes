@@ -6,13 +6,13 @@ export default [
     {
         ignores: [
             "**/node_modules/",
+            "**/.vscode-test/",
             ".git",
             "**/out/",
             "**/*.d.ts",
             "**/*.js",
             "grafana-datasource-plugin/**",
             "src/fallback/**/*.ts",
-            "src/internal/**/*.ts",
             "src/modules/rpc/src/proto/**/*.ts"
         ]
     },

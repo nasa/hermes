@@ -2,7 +2,7 @@
     "name": "hermes-fprime",
     "publisher": "jet-propulsion-laboratory",
     "displayName": "Hermes FPrime",
-    "description": "Hermes FPrime C++ and Testbed Support",
+    "description": "F Prime command cells, sequence files and dictionaries for Hermes",
     "version": "4.0.0",
     "icon": "icons/hermes-fprime.png",
     "keywords": [
@@ -26,23 +26,10 @@
         "Other"
     ],
     "activationEvents": [
-        "onStartupFinished",
-        "onFileSystem:fprimeprm",
-        "onFileSystem:fprimeschema"
+        "onStartupFinished"
     ],
     "main": "./out/extension.js",
     "contributes": {
-        "commands": [
-            {
-                "command": "hermes.fprime.prm.open",
-                "title": "Open as FPrime Parameter Database"
-            },
-            {
-                "command": "hermes.fprime.uplink.file.cancel",
-                "title": "Send File Cancel Packet",
-                "icon": "$(close)"
-            }
-        ],
         "configuration": [
             {
                 "title": "Hermes - FPrime",
@@ -51,18 +38,6 @@
                         "description": "Uplink directory for compiled sequence",
                         "type": "string",
                         "default": "/seq"
-                    },
-                    "hermes.fprime.prmDb.numDbEntries": {
-                        "description": "Maximum number of parameter entries in prmDb",
-                        "type": "number",
-                        "default": 25
-                    },
-                    "hermes.fprime.prmDb.entryDelimiter": {
-                        "description": "Byte value that should precede each parameter in file. Sanity check against file integrity.",
-                        "type": "number",
-                        "default": 165,
-                        "minimum": 0,
-                        "maximum": 255
                     }
                 }
             }
@@ -98,105 +73,24 @@
                     "light": "./icons/rocket-black.svg"
                 },
                 "configuration": "./syntax/fprime.language.json"
-            },
-            {
-                "id": "json",
-                "extensions": [
-                    ".dat"
-                ]
             }
         ],
-        "menus": {
-            "view/title": [
-                {
-                    "command": "hermes.fprime.uplink.file.cancel",
-                    "when": "view == hermes.uplink",
-                    "group": "navigation@3"
+        "configurationDefaults": {
+            "[fprime]": {
+                "editor.quickSuggestions": {
+                    "other": "on"
                 }
-            ],
+            }
+        },
+        "menus": {
             "notebook/cell/title": [
                 {
                     "command": "hermes.testbed.signoff",
                     "when": "notebookType == fprime-notebook && notebookCellType == markup && !notebookCellMarkdownEditMode",
                     "group": "inline/cell@0"
                 }
-            ],
-            "explorer/context": [
-                {
-                    "command": "hermes.fprime.prm.open",
-                    "when": "resourceExtname == .dat",
-                    "group": "navigation@20"
-                }
             ]
-        },
-        "jsonValidation": [
-            {
-                "fileMatch": "*.dat",
-                "url": "fprimeschema:///parameter-database"
-            }
-        ],
-        "taskDefinitions": [
-            {
-                "type": "hermes-fprime-deployment",
-                "required": [
-                    "title",
-                    "profileProvider",
-                    "profileSettings"
-                ],
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "Deployment task name"
-                    },
-                    "profileProvider": {
-                        "type": "string",
-                        "description": "Profile provider type",
-                        "enum": [
-                            "FPrime Server",
-                            "FPrime Client"
-                        ],
-                        "default": "FPrime Server"
-                    },
-                    "profileSettings": {
-                        "type": "object",
-                        "description": "Profile settings",
-                        "required": [
-                            "name",
-                            "address",
-                            "dictionary",
-                            "protocol"
-                        ],
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "Profile name"
-                            },
-                            "address": {
-                                "type": "string",
-                                "description": "TCP address (e.g., '0.0.0.0:50000' for server, 'localhost:50000' for client)"
-                            },
-                            "dictionary": {
-                                "type": "string",
-                                "description": "Dictionary ID to use"
-                            },
-                            "protocol": {
-                                "type": "string",
-                                "description": "Protocol to use",
-                                "enum": [
-                                    "ccsds",
-                                    "fprime"
-                                ],
-                                "default": "ccsds"
-                            }
-                        }
-                    },
-                    "fswCommand": {
-                        "type": "string",
-                        "description": "Shell command to start FSW. Leave blank to not run anything"
-                    }
-                }
-            }
-        ]
+        }
     },
     "scripts": {
         "vscode:prepublish": "yarn clean && yarn compile",

@@ -20,6 +20,7 @@ import { TimeFormat } from '@gov.nasa.jpl.hermes/types';
 
 import { vscode, getMessages } from '@gov.nasa.jpl.hermes/vscode/browser';
 import type { BackendTableMessage, FrontendTableMessage, TableState, TelemetrySeries, TelemetrySeriesDataPoint } from '../../common/telemetry';
+import { formatTime } from '../../common/timeFormat';
 
 import './table.css';
 import AnnotatedMultiSelect from '../common/AnnotatedMultiSelect';
@@ -31,23 +32,8 @@ interface ChannelInfo extends TelemetrySeries, TelemetrySeriesDataPoint {
     key: string;
 }
 
-const localTimeOffset = (new Date()).getTimezoneOffset() * 60000;
-
-function formatTime(channel: ChannelInfo, format: TimeFormat): string {
-    switch (format) {
-        case TimeFormat.UTC:
-            return new Date(channel.time).toISOString();
-        case TimeFormat.LOCAL:
-            return new Date(channel.time - localTimeOffset).toISOString().slice(0, -1);
-        case TimeFormat.SCLK:
-            return channel.sclk.toFixed(4);
-        default:
-            return new Date(channel.time).toISOString();
-    }
-}
-
 const initialState: TableState = vscode.getState<TableState | undefined>() ?? {
-    timeFormat: TimeFormat.SCLK,
+    timeFormat: TimeFormat.UTC,
     channels: []
 };
 
@@ -186,6 +172,17 @@ export function TelemetryTable() {
                     return Array.from(channelMap.values()).sort((a, b) => a.index - b.index);
                 });
                 break;
+            case 'update':
+                // YAMCS rows arrive as each changed channel's newest point rather than as Telemetry to
+                // append. We replace those rows where they are, and add new channels at the end.
+                setChannels(prev => {
+                    const channelMap = new Map(prev.map(ch => [ch.key, ch]));
+                    for (const [key, chn] of Object.entries(msg.channels)) {
+                        channelMap.set(key, { ...chn, key, index: channelMap.get(key)?.index ?? channelMap.size });
+                    }
+                    return Array.from(channelMap.values()).sort((a, b) => a.index - b.index);
+                });
+                break;
         }
     }, []);
 
@@ -221,6 +218,7 @@ export function TelemetryTable() {
 
     const onClickClear = useCallback(() => {
         messages.postMessage({ type: 'clear' });
+        setChannels([]);
         setSelectedChannels(new Set());
     }, []);
 

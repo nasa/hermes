@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -37,30 +36,44 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 	return response, nil
 }
 
-type channelRef struct {
-	Component string `json:"component"`
-	Name      string `json:"name"`
-}
-
-type keyRef struct {
-	Component string `json:"component"`
-	Channel   string `json:"channel"`
-	Key       string `json:"key"`
-}
-
 type queryModel struct {
-	QueryType        string       `json:"queryType"`
-	Channels         []channelRef `json:"channels"`
-	Sources          []string     `json:"sources"`
-	Keys             []keyRef     `json:"keys,omitempty"`
-	TimeField        string       `json:"timeField"`
-	TimeOverrideFrom string       `json:"timeOverrideFrom,omitempty"`
-	TimeOverrideTo   string       `json:"timeOverrideTo,omitempty"`
-	Aggregation      string       `json:"aggregation"`
-	RawSql           *string      `json:"rawSql,omitempty"`
+	TimeField   string  `json:"timeField"`
+	Aggregation string  `json:"aggregation"`
+	RawSql      *string `json:"rawSql,omitempty"`
 }
 
-func (d *Datasource) query(ctx context.Context, pCtx backend.PluginContext, query backend.DataQuery) backend.DataResponse {
+// We write our own interval and time range macros and take the rest from the SDK. The SDK writes the
+// interval as a bare duration like 10m, which Postgres can't parse in time_bucket($__interval, ...),
+// and the time range in whole seconds, which leaves a live panel's newest values out.
+var macros = sqlutil.Macros{
+	"interval": func(q *sqlutil.Query, _ []string) (string, error) {
+		return fmt.Sprintf("'%d milliseconds'::interval", q.Interval.Milliseconds()), nil
+	},
+	"timeFilter": func(q *sqlutil.Query, args []string) (string, error) {
+		from, err := timeBound(args, ">=", q.TimeRange.From)
+		if err != nil {
+			return "", err
+		}
+		to, err := timeBound(args, "<=", q.TimeRange.To)
+		return from + " AND " + to, err
+	},
+	"timeFrom": func(q *sqlutil.Query, args []string) (string, error) {
+		return timeBound(args, ">=", q.TimeRange.From)
+	},
+	"timeTo": func(q *sqlutil.Query, args []string) (string, error) {
+		return timeBound(args, "<=", q.TimeRange.To)
+	},
+}
+
+// timeBound writes a condition comparing the column given as the macro's argument with t.
+func timeBound(args []string, op string, t time.Time) (string, error) {
+	if len(args) != 1 {
+		return "", fmt.Errorf("expected 1 argument, received %d", len(args))
+	}
+	return fmt.Sprintf("%s %s '%s'", args[0], op, t.UTC().Format(time.RFC3339Nano)), nil
+}
+
+func (d *Datasource) query(ctx context.Context, _ backend.PluginContext, query backend.DataQuery) backend.DataResponse {
 	// Unmarshal the JSON into our queryModel.
 	var qm queryModel
 
@@ -69,109 +82,45 @@ func (d *Datasource) query(ctx context.Context, pCtx backend.PluginContext, quer
 	}
 
 	switch qm.TimeField {
-	case "time":
-	case "ert":
+	case "generation_time":
+	case "acquisition_time":
 	default:
-		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("invalid time type: %s", qm.TimeField))
+		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("invalid time type: %s; pick Generation Time or Acquisition Time in the Builder", qm.TimeField))
 	}
 
 	var querySQL string
 	if qm.RawSql != nil {
 		querySQL = *qm.RawSql
 	} else {
-		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("rawSql is required for query type: %s", qm.QueryType))
+		return backend.ErrDataResponse(backend.StatusBadRequest, "rawSql is required")
 	}
 
-	if strings.Contains(querySQL, "$__interval") {
-		intervalStr := fmt.Sprintf("%d milliseconds", int(query.Interval.Milliseconds()))
-		querySQL = strings.ReplaceAll(querySQL, "$__interval", fmt.Sprintf("'%s'::interval", intervalStr))
-	}
-
-	switch qm.QueryType {
-	case "events":
-		return d.queryEvents(ctx, pCtx, qm, querySQL)
-	case "telemetry":
-		return d.queryTelemetry(ctx, pCtx, qm, querySQL)
-	case "raw":
-		return d.queryRaw(ctx, pCtx, querySQL)
-	}
-	return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("invalid query type: %s", qm.QueryType))
-}
-
-var severityLabels = map[int64]string{
-	0: "DIAGNOSTIC",
-	1: "ACTIVITY_LOW",
-	2: "ACTIVITY_HIGH",
-	3: "WARNING_LOW",
-	4: "WARNING_HIGH",
-	5: "COMMAND",
-	6: "FATAL",
-}
-
-func severityLabel(sev int64) string {
-	if label, ok := severityLabels[sev]; ok {
-		return label
-	}
-	return fmt.Sprintf("UNKNOWN(%d)", sev)
-}
-
-func (d *Datasource) queryEvents(ctx context.Context, _ backend.PluginContext, qm queryModel, eventSQL string) backend.DataResponse {
-	rows, err := d.db.QueryContext(ctx, eventSQL)
+	querySQL, err := sqlutil.Interpolate(&sqlutil.Query{RawSQL: querySQL, TimeRange: query.TimeRange, Interval: query.Interval}, macros)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("events query execution failed: %v", err.Error()))
+		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("macro expansion failed: %v", err.Error()))
+	}
+
+	rows, err := d.db.QueryContext(ctx, querySQL)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("query execution failed: %v", err.Error()))
 	}
 	defer func() { _ = rows.Close() }()
 
-	frame := data.NewFrame("Events")
-	frame.Fields = append(frame.Fields,
-		data.NewField(qm.TimeField, nil, []time.Time{}),
-		data.NewField("component", nil, []string{}),
-		data.NewField("name", nil, []string{}),
-		data.NewField("severity", nil, []string{}),
-		data.NewField("message", nil, []string{}),
-		data.NewField("source", nil, []string{}),
-		data.NewField("args", nil, []string{}),
-	)
-
-	for rows.Next() {
-		var t time.Time
-		var component, name string
-		var severity int64
-		var message, source, args string
-
-		if err := rows.Scan(&t, &component, &name, &severity, &message, &source, &args); err != nil {
-			return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("events row scan failure: %v", err.Error()))
-		}
-
-		frame.AppendRow(t, component, name, severityLabel(severity), message, source, args)
+	// A result with the builder's columns becomes one series per parameter, member and instance,
+	// even when the SQL was edited in Code mode. Any other result comes back as a table.
+	if columns, err := rows.Columns(); err == nil && slices.Equal(columns, builderColumns) {
+		return buildResponse(qm, rows)
 	}
-	if err := rows.Err(); err != nil {
-		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("events row iteration error: %v", err.Error()))
-	}
-
-	var response backend.DataResponse
-	response.Frames = append(response.Frames, frame)
-	return response
-}
-
-func (d *Datasource) queryTelemetry(ctx context.Context, _ backend.PluginContext, qm queryModel, telemetrySQL string) backend.DataResponse {
-	// Execute the query
-	rows, err := d.db.QueryContext(ctx, telemetrySQL)
-	if err != nil {
-		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("telemetry query execution failed: %v", err.Error()))
-	}
-	defer func() { _ = rows.Close() }()
-
-	return buildResponse(qm, rows)
+	return tableResponse(rows)
 }
 
 func validateAggregation(aggregation string, dbValueType string) error {
 	var invalid bool
 	switch aggregation {
 	case "avg", "sum":
-		invalid = dbValueType == "string" || dbValueType == "enum" || dbValueType == "bytes"
+		invalid = dbValueType == "STRING" || dbValueType == "ENUMERATED" || dbValueType == "BINARY" || dbValueType == "TIMESTAMP"
 	case "min", "max":
-		invalid = dbValueType == "bytes"
+		invalid = dbValueType == "BINARY"
 	}
 	if invalid {
 		return fmt.Errorf("aggregation %q cannot be applied to %q values; use first, last, count, or raw", aggregation, dbValueType)
@@ -179,25 +128,41 @@ func validateAggregation(aggregation string, dbValueType string) error {
 	return nil
 }
 
+// isNumericAggregate reports whether an aggregation's result is a number even
+// when the parameter's values are not: a count of any type, or the average or
+// sum of a boolean, which are the fraction and number of true samples.
+func isNumericAggregate(aggregation, dbValueType string) bool {
+	return aggregation == "count" || (dbValueType == "BOOLEAN" && (aggregation == "avg" || aggregation == "sum"))
+}
+
+// builderColumns are the columns of the SQL that query.ts builds, in the order buildResponse scans them.
+var builderColumns = []string{"time_bucket", "space_system", "name", "instance", "value_type", "member_path", "val_int", "val_float", "val_bool", "val_str", "val_bytes"}
+
 func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 	frames := make(map[string]*data.Frame)
+	var skipped error
 
 	for rows.Next() {
 		var t time.Time
-		var component, channel, source, dbValueType string
-		var key string
+		var spaceSystem, parameter, instance, dbValueType string
+		var member string
 		var vInt, vFloat, vBool sql.NullFloat64
 		var vStr sql.NullString
 		var vBytes []byte
-		if err := rows.Scan(&t, &component, &channel, &source, &dbValueType, &key, &vInt, &vFloat, &vBool, &vStr, &vBytes); err != nil {
+		if err := rows.Scan(&t, &spaceSystem, &parameter, &instance, &dbValueType, &member, &vInt, &vFloat, &vBool, &vStr, &vBytes); err != nil {
 			return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("telemetry row scan failure: %v", err.Error()))
 		}
 
+		// A parameter whose type changed can have rows this aggregation can't
+		// use, such as text under avg. We skip those and fail only when nothing
+		// was usable.
 		if err := validateAggregation(qm.Aggregation, dbValueType); err != nil {
-			return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+			skipped = err
+			continue
 		}
 
-		frameId := fmt.Sprintf("%s.%s.%s/%s(%s)", component, channel, key, qm.TimeField, source)
+		// A parameter whose type changed gets one frame per type.
+		frameId := fmt.Sprintf("%s/%s%s/%s(%s) %s", spaceSystem, parameter, member, qm.TimeField, instance, dbValueType)
 		frame, exists := frames[frameId]
 
 		// Create new frame
@@ -205,21 +170,26 @@ func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 			frame = data.NewFrame(frameId)
 			frame.Fields = append(frame.Fields, data.NewField(qm.TimeField, nil, []time.Time{}))
 
+			valueType := dbValueType
+			if isNumericAggregate(qm.Aggregation, dbValueType) {
+				valueType = "DOUBLE"
+			}
 			var valueField *data.Field
-			switch dbValueType {
-			case "int", "uint", "float":
+			switch valueType {
+			case "UINT32", "SINT32", "UINT64", "SINT64", "FLOAT", "DOUBLE":
 				valueField = data.NewField("value", nil, []*float64{})
-			case "bool":
+			case "BOOLEAN":
 				valueField = data.NewField("value", nil, []*bool{})
 			default:
 				valueField = data.NewField("value", nil, []*string{})
 			}
 			valueField.Labels = map[string]string{
-				"component": component,
-				"channel":   channel,
-				"key":       key,
-				"source":    source,
-				"timeField": qm.TimeField,
+				"space_system": spaceSystem,
+				"parameter":    parameter,
+				"member":       member,
+				"instance":     instance,
+				"timeField":    qm.TimeField,
+				"value_type":   dbValueType,
 			}
 			frame.Fields = append(frame.Fields, valueField)
 			frames[frameId] = frame
@@ -236,27 +206,44 @@ func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 			}
 		}
 
+		if isNumericAggregate(qm.Aggregation, dbValueType) {
+			// query.ts puts a boolean's average or sum in val_bool, and every
+			// count in val_float whatever the value type.
+			n := vBool
+			if qm.Aggregation == "count" {
+				n = vFloat
+			}
+			var valPtr *float64
+			if n.Valid {
+				valPtr = &n.Float64
+			}
+			appendRow(valPtr)
+			continue
+		}
+
+		// ENUMERATED and TIMESTAMP take the default case, showing the enum label or
+		// the UTC text the recorder stores.
 		switch dbValueType {
-		case "int", "uint":
+		case "UINT32", "SINT32", "UINT64", "SINT64":
 			var valPtr *float64
 			if vInt.Valid {
 				valPtr = &vInt.Float64
 			}
 			appendRow(valPtr)
-		case "float":
+		case "FLOAT", "DOUBLE":
 			var valPtr *float64
 			if vFloat.Valid {
 				valPtr = &vFloat.Float64
 			}
 			appendRow(valPtr)
-		case "bool":
+		case "BOOLEAN":
 			var valPtr *bool
 			if vBool.Valid {
 				b := vBool.Float64 > 0
 				valPtr = &b
 			}
 			appendRow(valPtr)
-		case "bytes":
+		case "BINARY":
 			var valPtr *string
 			if vBytes != nil {
 				s := hex.EncodeToString(vBytes)
@@ -276,26 +263,28 @@ func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("telemetry row iteration error: %v", err.Error()))
 	}
 
+	if skipped != nil && len(frames) == 0 {
+		return backend.ErrDataResponse(backend.StatusBadRequest, skipped.Error())
+	}
+
 	if qm.Aggregation == "deriv" {
 		computeDerivatives(&frames)
 	}
 
-	// Compute minimal display names across all frames
-	keySet := make(map[string]struct{})
-	sourceSet := make(map[string]struct{})
+	// Name the instance only when the result spans more than one, and the value
+	// type only when one parameter member has several types in the result.
+	instanceSet := make(map[string]struct{})
+	typeCount := make(map[string]int)
 	for _, frame := range frames {
 		for _, field := range frame.Fields {
 			if field.Labels == nil {
 				continue
 			}
-			if field.Labels["key"] != "value" {
-				keySet[field.Labels["key"]] = struct{}{}
-			}
-			sourceSet[field.Labels["source"]] = struct{}{}
+			instanceSet[field.Labels["instance"]] = struct{}{}
+			typeCount[seriesKey(field.Labels)]++
 		}
 	}
-	multiKey := len(keySet) > 1
-	multiSource := len(sourceSet) > 1
+	multiInstance := len(instanceSet) > 1
 
 	// Return all data frames with display names
 	var response backend.DataResponse
@@ -305,13 +294,13 @@ func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 			if field.Labels == nil {
 				continue
 			}
-			parts := []string{field.Labels["component"], field.Labels["channel"]}
-			if multiKey && field.Labels["key"] != "value" {
-				parts = append(parts, field.Labels["key"])
+			// Matches how YAMCS writes the name, for example /CDH/Attitude.x or /CDH/Temps[0].
+			displayName := field.Labels["space_system"] + "/" + field.Labels["parameter"] + field.Labels["member"]
+			if multiInstance {
+				displayName += " (" + field.Labels["instance"] + ")"
 			}
-			displayName := strings.Join(parts, ".")
-			if multiSource {
-				displayName += " (" + field.Labels["source"] + ")"
+			if typeCount[seriesKey(field.Labels)] > 1 {
+				displayName += " " + field.Labels["value_type"]
 			}
 			field.Name = displayName
 			field.SetConfig(&data.FieldConfig{
@@ -325,7 +314,15 @@ func buildResponse(qm queryModel, rows *sql.Rows) backend.DataResponse {
 	slices.SortFunc(response.Frames, func(a, b *data.Frame) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
+	if skipped != nil {
+		response.Frames[0].AppendNotices(data.Notice{Severity: data.NoticeSeverityWarning, Text: skipped.Error()})
+	}
 	return response
+}
+
+// seriesKey identifies one parameter member in one instance, whatever its value type.
+func seriesKey(labels data.Labels) string {
+	return labels["space_system"] + "/" + labels["parameter"] + labels["member"] + "(" + labels["instance"] + ")"
 }
 
 func computeDerivatives(frames *map[string]*data.Frame) {
@@ -337,9 +334,6 @@ func computeDerivatives(frames *map[string]*data.Frame) {
 		timeField := frame.Fields[0]
 		valueField := frame.Fields[1]
 		size := valueField.Len()
-		if size < 2 {
-			continue
-		}
 		if _, ok := valueField.At(0).(*float64); !ok {
 			continue
 		}
@@ -395,13 +389,7 @@ var nullFloat32Converter = sqlutil.Converter{
 	FrameConverter: sqlutil.NullDecimalConverter.FrameConverter,
 }
 
-func (d *Datasource) queryRaw(ctx context.Context, _ backend.PluginContext, eventSQL string) backend.DataResponse {
-	rows, err := d.db.QueryContext(ctx, eventSQL)
-	if err != nil {
-		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("events query execution failed: %v", err.Error()))
-	}
-	defer func() { _ = rows.Close() }()
-
+func tableResponse(rows *sql.Rows) backend.DataResponse {
 	frame, err := sqlutil.FrameFromRows(rows, -1, nullFloat32Converter)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusInternal, fmt.Sprintf("failed to parse rows to frame: %v", err.Error()))

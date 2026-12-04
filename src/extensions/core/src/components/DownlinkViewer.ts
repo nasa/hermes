@@ -1,226 +1,138 @@
 import * as vscode from 'vscode';
+import * as os from 'os';
+import * as path from 'path';
 
-import { Api } from '@gov.nasa.jpl.hermes/api';
-import { Convert, Proto, ProtoGoogle } from '@gov.nasa.jpl.hermes/types';
+import { Dictionary } from '@gov.nasa.jpl.hermes/types';
+
+import { VscodeApi } from '../api';
+import { Yamcs } from '../api/Yamcs';
 import prettyBytes from './prettyBytes';
-import { GeneralEntry, TreeEntry } from './TreeEntry';
 
+// fprime-yamcs puts each file the flight software downlinks in its instance's bucket. The first instance's bucket is
+// fprimeFilesIn, and each instance added with --yamcs-instance gets fprimeFilesIn-NAME.
+const DOWNLINK_BUCKET = 'fprimeFilesIn';
 
-class DownlinkFileTransferEntry implements TreeEntry {
-    constructor(readonly data: Proto.IFileTransfer) { }
-
-    getTreeItem(): vscode.TreeItem {
-        const item = new vscode.TreeItem(this.data.sourcePath ?? this.data.targetPath ?? "[unknown]");
-
-        const progress = (this.data.progress as number) ?? 0;
-        const size = (this.data.size as number) ?? 0;
-
-        const progressBytes = prettyBytes(progress);
-        const totalBytes = prettyBytes(size);
-        const percentage = ((progress / size) * 100.0).toFixed(0);
-
-        item.iconPath = new vscode.ThemeIcon("cloud-download", new vscode.ThemeColor("testing.iconQueued"));
-        item.description = `${progressBytes} / ${totalBytes} (${percentage}%)`;
-        item.contextValue = "hermes.downlinkInProgress";
-
-        return item;
-    }
-
-    getChildren(): vscode.ProviderResult<TreeEntry[]> {
-        return [];
-    }
-
-    getParent(): vscode.ProviderResult<TreeEntry> {
-        return null;
-    }
+// A file in a downlink bucket. Its name is the destination the flight software gave it, like ./DpCat/Dp_0001.fdp
+interface DownlinkFile {
+    bucket: string;
+    name: string;
+    size: number;
 }
 
-function downlinkFileStatusText(value?: Proto.FileDownlinkCompletionStatus): string {
-    switch (value ?? Proto.FileDownlinkCompletionStatus.DOWNLINK_COMPLETED) {
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_COMPLETED:
-            return "Complete";
-        default:
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_UNKNOWN:
-            return "Unknown or unset";
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_PARTIAL:
-            return "Complete (Partial)";
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_CRC_FAILED:
-            return "Integrity Check Failed";
-    }
+// A bucket name, or a file in that bucket
+type Entry = string | DownlinkFile;
+
+// We show names without the './' that F Prime data products start with
+function label(name: string): string {
+    return name.replace(/^\.\//, '');
 }
 
-function downlinkFileStatusIcon(value?: Proto.FileDownlinkCompletionStatus | null): vscode.ThemeIcon {
-    switch (value ?? Proto.FileDownlinkCompletionStatus.DOWNLINK_COMPLETED) {
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_COMPLETED:
-            return new vscode.ThemeIcon("pass-filled", new vscode.ThemeColor("testing.iconPassed"));
-        default:
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_UNKNOWN:
-            return new vscode.ThemeIcon("question", new vscode.ThemeColor("testing.iconUnset"));
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_PARTIAL:
-            return new vscode.ThemeIcon("pass", new vscode.ThemeColor("testing.iconPassed"));
-        case Proto.FileDownlinkCompletionStatus.DOWNLINK_CRC_FAILED:
-            return new vscode.ThemeIcon("error", new vscode.ThemeColor("testing.iconFailed"));
-    }
+function showError(action: string) {
+    return (err: unknown) => vscode.window.showErrorMessage(`Failed to ${action}: ${err instanceof Error ? err.message : err}`);
 }
 
-function timestampToDate(value?: ProtoGoogle.protobuf.ITimestamp | null): Date {
-    if (!value) {
-        return new Date();
-    }
+/**
+ * Lists the files the flight software has downlinked, from YAMCS's buckets, while Hermes is in YAMCS mode
+ */
+export class DownlinkProvider implements vscode.TreeDataProvider<Entry>, vscode.Disposable {
+    private readonly changed = new vscode.EventEmitter<void>();
+    readonly onDidChangeTreeData = this.changed.event;
 
-    const sAsMs = Convert.toNumber(value.seconds) * 1e3;
-    const nsAsMs = Convert.toNumber(value.nanos) / 1e6;
+    private readonly subscriptions: vscode.Disposable[];
 
-    return new Date(sAsMs + nsAsMs);
-}
-
-class DownlinkFileEntry implements TreeEntry {
-    uri: vscode.Uri;
-
-    constructor(readonly data: Proto.IFileDownlink) {
-        this.uri = vscode.Uri.file(this.data.filePath ?? "");
-    }
-
-    getTreeItem(): vscode.TreeItem {
-        const item = new vscode.TreeItem(this.data.sourcePath ?? this.data.destinationPath ?? "[unknown]");
-        item.resourceUri = this.uri;
-        const size = (this.data.size as number) ?? 0;
-        const totalBytes = prettyBytes(size);
-
-        item.iconPath = downlinkFileStatusIcon(this.data.status);
-        item.description = totalBytes;
-        item.contextValue = "hermes.downlink.file";
-        item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
-
-        return item;
-    }
-
-    getChildren(): vscode.ProviderResult<TreeEntry[]> {
-        const size = prettyBytes(this.data.size as number ?? 0);
-        const startDate = timestampToDate(this.data.timeStart);
-        const endDate = timestampToDate(this.data.timeEnd);
-        const elapsedMs = endDate.getTime() - startDate.getTime();
-        const elapsedS = (elapsedMs / 1e3).toFixed(0);
-
-        return [
-            new GeneralEntry(
-                this,
-                "File Path",
-                this.data.filePath ?? "",
-                {
-                    contextValue: "hermes.downlink.file",
-                    iconPath: vscode.ThemeIcon.File,
-                    resourceUri: this.uri,
-                }
-            ),
-            new GeneralEntry(this, "Source FSW", this.data.source ?? ""),
-            new GeneralEntry(this, "Status", downlinkFileStatusText(this.data.status ?? undefined)),
-            new GeneralEntry(this, "Source Path", this.data.sourcePath ?? ""),
-            new GeneralEntry(this, "Destination Path", this.data.destinationPath ?? ""),
-            new GeneralEntry(this, "Downlink Start", startDate.toLocaleTimeString(), { tooltip: startDate.toString() }),
-            new GeneralEntry(this, "Downlink Finish", endDate.toLocaleTimeString(), { tooltip: endDate.toString() }),
-            new GeneralEntry(this, "Duration", `${elapsedS} seconds`, { tooltip: `${elapsedMs} ms` }),
-            new GeneralEntry(this, "Size", size, { tooltip: `${this.data.size} bytes` }),
-            ((this.data.missingChunks ?? []).reduce((md, chunk) => {
-                const offset = Convert.toNumber(chunk.offset);
-                const size = Convert.toNumber(chunk.size);
-                const sizeFormat = prettyBytes(size);
-
-                return md.child(`${offset}:${offset + size}`, sizeFormat);
-            }, new GeneralEntry(
-                this,
-                "Missing Chunks",
-                (this.data.missingChunks?.length ?? 0).toString(),
-            ))),
-            ((this.data.duplicateChunks ?? []).reduce((md, chunk) => {
-                const offset = Convert.toNumber(chunk.offset);
-                const size = Convert.toNumber(chunk.size);
-                const sizeFormat = prettyBytes(size);
-
-                return md.child(`${offset}:${offset + size}`, sizeFormat);
-            }, new GeneralEntry(
-                this,
-                "Duplicate Chunks",
-                (this.data.duplicateChunks?.length ?? 0).toString(),
-            ))),
-            // new FileMetadata(this, "Metadata", ), TODO(tumbar) This is also a tree
-        ];
-    }
-
-    getParent(): vscode.ProviderResult<TreeEntry> {
-        return null;
-    }
-}
-
-export class DownlinkProvider implements vscode.TreeDataProvider<TreeEntry>, vscode.Disposable {
-    inProgress: Proto.IFileTransfer[];
-    complete: Proto.IFileDownlink[];
-
-    didChangeTreeData = new vscode.EventEmitter<null | TreeEntry[]>();
-    onDidChangeTreeData = this.didChangeTreeData.event;
-
-    subscriptions: vscode.Disposable[];
-
-    constructor(readonly api: Api) {
-        this.inProgress = [];
-        this.complete = [];
-
+    constructor(private readonly api: VscodeApi) {
         this.subscriptions = [
-            this.api.onFileTransfer(this.update.bind(this)),
-            vscode.window.registerTreeDataProvider(
-                'hermes.downlink',
-                this,
-            ),
-            vscode.commands.registerCommand('hermes.downlink.clear', () => {
-                this.api.clearDownlinkTransferState();
-            }),
-            vscode.commands.registerCommand('hermes.downlink.open', (item) => {
-                const uri = item.uri as vscode.Uri;
-                if (!vscode.workspace.getWorkspaceFolder(uri)) {
-                    // This uri is not in the workspace
-                    // Show it in finder
-                    vscode.commands.executeCommand("revealFileInOS", uri);
-                } else {
-                    vscode.commands.executeCommand("revealFileInExplorer", uri);
-                }
-            }),
+            this.changed,
+            vscode.window.registerTreeDataProvider('hermes.downlink', this),
+            vscode.commands.registerCommand('hermes.downlink.refresh', () => this.refresh()),
+            vscode.commands.registerCommand('hermes.downlink.request', () => this.request().catch(showError('request downlink'))),
+            vscode.commands.registerCommand('hermes.downlink.open', (file: DownlinkFile) => this.open(file).catch(showError('download file'))),
+            vscode.commands.registerCommand('hermes.downlink.save', (file: DownlinkFile) => this.save(file).catch(showError('download file'))),
         ];
     }
 
-    private update(state: Proto.IFileTransferState) {
-        this.inProgress = state.downlinkInProgress ?? [];
-        this.complete = state.downlinkCompleted ?? [];
-        this.didChangeTreeData.fire(null);
+    refresh() {
+        this.changed.fire();
     }
 
-    async refresh() {
-        this.update(await this.api.getFileTransferState());
+    private get client() {
+        return this.api.currentApi instanceof Yamcs ? this.api.currentApi.client : undefined;
     }
 
-    getTreeItem(element: TreeEntry): vscode.TreeItem | Thenable<vscode.TreeItem> {
-        return element.getTreeItem();
+    async getChildren(entry?: Entry): Promise<Entry[]> {
+        const client = this.client;
+        if (!client) {
+            return [];
+        }
+
+        if (entry === undefined) {
+            return (await client.listBuckets()).filter((name) => name.startsWith(DOWNLINK_BUCKET));
+        }
+
+        const bucket = entry as string;
+        return (await client.listObjects(bucket)).map((o) => ({ bucket, name: o.name!, size: Number(o.size) }));
     }
 
-    getChildren(element?: TreeEntry): vscode.ProviderResult<TreeEntry[]> {
-        if (element) {
-            return element.getChildren();
-        } else {
-            return [
-                ...this.inProgress.map((file) => new DownlinkFileTransferEntry(file)),
-                ...this.complete.reverse().map((file) => new DownlinkFileEntry(file)),
-            ];
+    getTreeItem(entry: Entry): vscode.TreeItem {
+        if (typeof entry === 'string') {
+            const item = new vscode.TreeItem(entry, vscode.TreeItemCollapsibleState.Expanded);
+            item.iconPath = new vscode.ThemeIcon('archive');
+            return item;
+        }
+
+        const item = new vscode.TreeItem(label(entry.name));
+        item.description = prettyBytes(entry.size);
+        item.tooltip = entry.name;
+        item.iconPath = vscode.ThemeIcon.File;
+        item.contextValue = 'hermes.downlink.file';
+        item.command = { command: 'hermes.downlink.open', title: 'Open File', arguments: [entry] };
+        return item;
+    }
+
+    // We write the file to the extension's storage and open that copy
+    private async open(file: DownlinkFile) {
+        const uri = vscode.Uri.joinPath(this.api.context.globalStorageUri, 'downlink', file.bucket, path.posix.basename(file.name));
+        await this.download(file, uri);
+        await vscode.commands.executeCommand('vscode.open', uri);
+    }
+
+    private async save(file: DownlinkFile) {
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
+        const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.joinPath(folder, path.posix.basename(file.name)) });
+        if (uri) {
+            await this.download(file, uri);
         }
     }
 
-    getParent(element: TreeEntry): vscode.ProviderResult<TreeEntry> {
-        return element.getParent();
+    // We send the instance's F Prime SendFile command the way a cell does, which waits until the flight software has
+    // sent the whole file
+    private async request() {
+        const fsws = await this.api.allFsw();
+        const fsw = fsws.length === 1 ? fsws[0] : (await vscode.window.showQuickPick(fsws.map((f) => ({ label: f.id, fsw: f }))))?.fsw;
+        if (!fsw) {
+            return;
+        }
+        const dictionary = Dictionary.fromProto(await this.api.getDictionary(fsw.dictionary!));
+        const def = [...dictionary.get('').getCommands()].find((c) => c.mnemonic === 'SendFile');
+        if (!def) {
+            throw new Error(`${fsw.id} has no SendFile command`);
+        }
+
+        const source = await vscode.window.showInputBox({ title: `File on ${fsw.id}'s spacecraft to downlink` });
+        const destination = source && await vscode.window.showInputBox({ title: 'Name to downlink it as', value: path.posix.basename(source) });
+        if (destination) {
+            await vscode.window.withProgress({ location: { viewId: 'hermes.downlink' } }, () => fsw.command!({ def, args: [source, destination] }));
+            this.refresh();
+        }
+    }
+
+    private async download(file: DownlinkFile, uri: vscode.Uri) {
+        await vscode.workspace.fs.writeFile(uri, await this.client!.getObject(file.bucket, file.name));
     }
 
     dispose() {
         for (const s of this.subscriptions) {
             s.dispose();
         }
-
-        this.subscriptions = [];
     }
 }

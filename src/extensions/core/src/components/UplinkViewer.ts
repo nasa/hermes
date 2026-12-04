@@ -74,14 +74,14 @@ class UplinkFileEntry implements TreeEntry {
         const startDate = timestampToDate(this.data.timeStart);
         const endDate = timestampToDate(this.data.timeEnd);
         const elapsedMs = endDate.getTime() - startDate.getTime();
-        const elapsedS = (elapsedMs / 1e3).toFixed(0);
+        const elapsedS = (elapsedMs / 1e3).toFixed(1);
 
         const out = [
             new GeneralEntry(this, "Target FSW", this.data.fswId ?? ""),
             new GeneralEntry(this, "Source Path", this.data.sourcePath ?? ""),
             new GeneralEntry(this, "Destination Path", this.data.destinationPath ?? ""),
-            new GeneralEntry(this, "Downlink Start", startDate.toLocaleTimeString(), { tooltip: startDate.toString() }),
-            new GeneralEntry(this, "Downlink Finish", endDate.toLocaleTimeString(), { tooltip: endDate.toString() }),
+            new GeneralEntry(this, "Uplink Start", startDate.toLocaleTimeString(), { tooltip: startDate.toString() }),
+            new GeneralEntry(this, "Uplink Finish", endDate.toLocaleTimeString(), { tooltip: endDate.toString() }),
             new GeneralEntry(this, "Duration", `${elapsedS} seconds`, { tooltip: `${elapsedMs} ms` }),
             new GeneralEntry(this, "Size", size, { tooltip: `${this.data.size} bytes` }),
             // new GeneralEntry(this, "Metadata", ), TODO(tumbar) This is also a tree
@@ -130,10 +130,6 @@ class PendingFileUplink implements TreeEntry, vscode.Progress<number> {
         this.provider.didChangeTreeData.fire(null);
     }
 
-    cancel() {
-        this._cancel?.cancel();
-    }
-
     report(value: number): void {
         this.progress += value;
         this.provider.didChangeTreeData.fire(this);
@@ -152,12 +148,13 @@ class PendingFileUplink implements TreeEntry, vscode.Progress<number> {
         const target = await this.provider.api.getFsw(this.targetId, this._cancel.token);
 
         if (!target.uplink) {
-            throw new Error(`'${this.targetId} does not support file uplink'`);
+            throw new Error(`'${this.targetId}' does not support file uplink`);
         }
 
         const stat = await vscode.workspace.fs.stat(this.uri);
 
-        target.uplink({
+        this.provider.didChangeTreeData.fire(this);
+        await target.uplink({
             sourcePath: this.uri.fsPath,
             destinationPath: this.destination,
             size: stat.size,
@@ -165,8 +162,6 @@ class PendingFileUplink implements TreeEntry, vscode.Progress<number> {
             .finally(() => {
                 this.delete();
             });
-
-        this.provider.didChangeTreeData.fire(this);
     }
 
     async setTarget() {
@@ -189,7 +184,6 @@ class PendingFileUplink implements TreeEntry, vscode.Progress<number> {
             pick.items = all.map((fsw) => ({
                 label: fsw.id,
                 description: fsw.type,
-                detail: fsw.profileId
             }));
         }
 
@@ -243,7 +237,7 @@ class PendingFileUplink implements TreeEntry, vscode.Progress<number> {
             const sizeS = prettyBytes(this.stat.size);
             const percentage = ((this.progress / this.stat.size) * 100).toFixed(0);
 
-            item.description = `${progressS} / ${sizeS} (${percentage})%`;
+            item.description = `${progressS} / ${sizeS} (${percentage}%)`;
         } else {
             // Pending file uplink
             item.contextValue = "hermes.uplink.pending";
@@ -350,7 +344,7 @@ export class UplinkProvider implements vscode.TreeDataProvider<TreeEntry>, vscod
                 try {
                     await item.start();
                 } catch (err) {
-                    vscode.window.showErrorMessage(`Failed to uplink file: ${err}`);
+                    vscode.window.showErrorMessage(`Failed to uplink file: ${err instanceof Error ? err.message : err}`);
                 }
             }),
             vscode.commands.registerCommand('hermes.uplink.add', () => {
@@ -396,7 +390,7 @@ export class UplinkProvider implements vscode.TreeDataProvider<TreeEntry>, vscod
             return [
                 ...this.pending,
                 ...this.inProgress.map((file) => new UplinkFileTransferEntry(file)),
-                ...this.complete.reverse().map((file) => new UplinkFileEntry(file)),
+                ...[...this.complete].reverse().map((file) => new UplinkFileEntry(file)),
             ];
         }
     }

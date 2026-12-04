@@ -14,40 +14,21 @@ nav = [
     { "Getting Started" = [
         "getting-started/installation.md",
         "getting-started/quick-start.md",
-        "getting-started/workflow.md",
+    ] },
+    { "VS Code" = [
+        "vscode/connect.md",
+        "vscode/notebooks.md",
+        "vscode/telemetry-and-events.md",
+        "vscode/upload-files.md",
+        "vscode/download-files.md",
     ] },
     { "Architecture" = [
         "arch/core-concepts.md",
-        "arch/system-design.md",
     ] },
-    { "Telemetry Monitoring" = [
+    { "Recording and Grafana" = [
         "tlm/index.md",
+        "tlm/recording.md",
         "tlm/grafana.md",
-        { "Datastore" = [
-            "tlm/db/index.md",
-            "tlm/db/open-telemetry.md",
-            "tlm/db/clickhouse.md",
-            "tlm/db/influxdb.md",
-            "tlm/db/timescaledb.md",
-            "tlm/db/sqlite.md",
-        ] },
-    ] },
-    { "Deploying" = [
-        "prod/dev.md",
-        "prod/testbed.md",
-        "prod/mission.md",
-        { "Advanced" = [
-            "prod/advanced/relay.md",
-            "prod/advanced/gateway.md",
-            "prod/advanced/systemd.md",
-        ] },
-    ] },
-    { "API" = [
-        "api/index.md",
-        "api/go.md",
-        "api/python.md",
-        "api/rust.md",
-        "api/typescript.md",
     ] },
 ]
 

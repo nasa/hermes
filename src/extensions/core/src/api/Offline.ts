@@ -1,10 +1,18 @@
+import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 
 import * as Hermes from '@gov.nasa.jpl.hermes/api';
-import { Proto } from '@gov.nasa.jpl.hermes/types';
-import { generateShortUid } from '@gov.nasa.jpl.hermes/util';
+import { Dictionary, Proto } from '@gov.nasa.jpl.hermes/types';
+import { FileDictionaryProvider } from '@gov.nasa.jpl.hermes/vscode';
 
 const nullDisposable: vscode.Disposable = { dispose: () => { } };
+
+// In a message that protobufjs decodes, a field missing from the file reads as its default, so a YAMCS command, which
+// has no opcode, would read as opcode 0. toObject leaves those fields out. With longs: Number it also turns each int64
+// into a number, because Dictionary.fromProto drops an integer's min and max unless they're numbers.
+function decodeDictionary(bytes: Uint8Array): Proto.IDictionary {
+    return Proto.Dictionary.toObject(Proto.Dictionary.decode(bytes), { longs: Number });
+}
 
 export class Offline implements Hermes.Api {
     private dictionaryCache = new Map<string, Proto.IDictionary>();
@@ -14,7 +22,7 @@ export class Offline implements Hermes.Api {
         readonly log: Hermes.Log,
     ) { }
 
-    private async _activate() {
+    protected async _activate() {
         if (!this.context.storageUri) {
             return;
         }
@@ -35,10 +43,10 @@ export class Offline implements Hermes.Api {
                             continue;
                         }
 
-                        const id = name.replace(".dictionary.pb", "");
+                        const id = decodeURIComponent(name.replace(".dictionary.pb", ""));
 
                         try {
-                            const dict = Proto.Dictionary.decode(dictContent);
+                            const dict = decodeDictionary(dictContent);
                             this.log.info(`registering dictionary ${id}: ${dict.head?.name} (version=${dict.head?.version}, type=${dict.head?.type})`);
                             this.dictionaryCache.set(id, dict);
                         } catch (e) {
@@ -71,34 +79,6 @@ export class Offline implements Hermes.Api {
         return [];
     }
 
-    startProfile(id: string): Promise<void> {
-        throw new Error(`No profile with id ${id}`);
-    }
-
-    stopProfile(id: string): Promise<void> {
-        throw new Error(`No profile with id ${id}`);
-    }
-
-    updateProfile(id: string): Promise<void> {
-        throw new Error(`No profile with id ${id}`);
-    }
-
-    addProfile(): Promise<string> {
-        throw new Error(`Cannot add profile in local mode, connect to a host first`);
-
-    }
-    removeProfile(id: string): Promise<void> {
-        throw new Error(`No profile with id ${id}`);
-    }
-
-    async allProfiles(): Promise<Record<string, Proto.IStatefulProfile>> {
-        return {};
-    }
-
-    async allProviders(): Promise<Proto.IProfileProvider[]> {
-        return [];
-    }
-
     async getFileTransferState(): Promise<Proto.IFileTransferState> {
         return {};
     }
@@ -126,21 +106,33 @@ export class Offline implements Hermes.Api {
         let save: boolean;
         if (dict.id) {
             id = dict.id;
-            save = false;
+            // YAMCS mode's dictionaries have an id, and we save them so Offline mode keeps them
+            save = dict.head?.type === 'yamcs';
         } else {
-            id = generateShortUid();
+            id = randomBytes(4).toString('hex');
             save = true;
         }
 
         if (save && this.context.storageUri) {
-            await vscode.workspace.fs.createDirectory(this.context.storageUri);
-            const dictPath = vscode.Uri.joinPath(
-                this.context.storageUri,
-                `${id}.dictionary.pb`
-            );
+            try {
+                await vscode.workspace.fs.createDirectory(this.context.storageUri);
+                // On Windows, a colon in a file name starts a stream name, so a:b.dictionary.pb would write to a
+                // hidden stream of a file called a, which the loader never finds. We escape the id instead.
+                const dictPath = vscode.Uri.joinPath(
+                    this.context.storageUri,
+                    `${encodeURIComponent(id)}.dictionary.pb`
+                );
 
-            this.log.info(`writing dictionary to ${dictPath.path}`);
-            await vscode.workspace.fs.writeFile(dictPath, Proto.Dictionary.encode(dict).finish());
+                this.log.info(`writing dictionary to ${dictPath.path}`);
+                await vscode.workspace.fs.writeFile(dictPath, Proto.Dictionary.encode(dict).finish());
+            } catch (err) {
+                if (dict.head?.type !== 'yamcs') {
+                    throw err;
+                }
+                // YAMCS mode adds its dictionary while connecting and builds it again each time, so we warn rather
+                // than fail the connection
+                this.log.warn(`Could not save YAMCS dictionary ${id}: ${err}`);
+            }
         }
 
         this.dictionaryCache.set(id, dict);
@@ -155,13 +147,16 @@ export class Offline implements Hermes.Api {
     }
 
     async removeDictionary(id: string): Promise<void> {
+        const dict = this.dictionaryCache.get(id);
         this.dictionaryCache.delete(id);
         this.dictionaryUpdate();
 
-        if (this.context.storageUri) {
+        // We delete a file only if addDictionary saved one, which it does for a dictionary added without an id and for
+        // a YAMCS dictionary
+        if (this.context.storageUri && (!dict?.id || dict.head?.type === 'yamcs')) {
             const dictPath = vscode.Uri.joinPath(
                 this.context.storageUri,
-                `${id}.dictionary.pb`
+                `${encodeURIComponent(id)}.dictionary.pb`
             );
 
             this.log.info(`removing cached dictionary from ${dictPath.path}`);
@@ -169,9 +164,7 @@ export class Offline implements Hermes.Api {
         }
     }
 
-    onFswChange = () => { return nullDisposable; };
-    onProvidersChange = () => { return nullDisposable; };
-    onProfilesChange = () => { return nullDisposable; };
+    onFswChange: vscode.Event<Hermes.Fsw[]> = () => { return nullDisposable; };
 
     dictionaryChanged = new vscode.EventEmitter<Record<string, Proto.IDictionaryHead>>();
     onDictionaryChange = this.dictionaryChanged.event;
@@ -192,9 +185,30 @@ export class Offline implements Hermes.Api {
         return nullDisposable;
     }
 
-    onFileTransfer() {
-        return nullDisposable;
-    }
+    onFileTransfer: vscode.Event<Proto.IFileTransferState> = () => { return nullDisposable; };
 
     dispose() { }
+}
+
+export class HermesDictionaryProvider extends FileDictionaryProvider {
+    title = "Hermes dictionary";
+
+    constructor() {
+        super({ filters: { 'Hermes dictionary': ['pb'] } });
+    }
+
+    async parse(file: vscode.Uri): Promise<Dictionary> {
+        const proto = decodeDictionary(await vscode.workspace.fs.readFile(file));
+        // An empty file, or a protobuf file of another kind, can decode without an error
+        if (!proto.head?.type || !proto.content) {
+            throw new Error(`${file.fsPath} is not a Hermes dictionary`);
+        }
+        const out = Dictionary.fromProto(proto);
+        // We keep a YAMCS dictionary's id, like ref, so cells that target its instance find it. We add any other
+        // dictionary without its id, so addDictionary gives it a new one and saves it.
+        if (proto.head?.type === 'yamcs') {
+            out.id = proto.id ?? undefined;
+        }
+        return out;
+    }
 }

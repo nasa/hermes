@@ -371,7 +371,7 @@ export function commandFromProto(
     ctx: ConversionContext
 ): Def.Command {
     return {
-        opcode: ctx.value(proto, 'opcode'),
+        opcode: proto.opcode ?? undefined,
         mnemonic: ctx.value(proto, 'mnemonic'),
         component: proto.component ?? "",
         arguments: proto.arguments?.map((field) => fieldFromProto(
@@ -475,17 +475,6 @@ export function eventFromProto(
     };
 }
 
-export function eventRefFromProto(
-    proto: Proto.IEventRef,
-): Def.EventRef {
-    return {
-        component: proto.component ?? "",
-        name: proto.name ?? "",
-        severity: evrSeverityFromProto(proto.severity ?? Proto.EvrSeverity.EVR_DIAGNOSTIC),
-        arguments: proto.arguments ?? [],
-    };
-}
-
 export function parameterFromProto(
     proto: Proto.IParameterDef,
     ctx: ConversionContext
@@ -509,15 +498,6 @@ export function telemetryFromProto(
         name: ctx.value(proto, 'name'),
         type: typeFromProto(ctx.value(proto, 'type'), ctx.with("type")),
         metadata: optional(proto.metadata, JSON.parse),
-    };
-}
-
-export function telemetryRefFromProto(
-    proto: Proto.ITelemetryRef,
-): Def.TelemetryRef {
-    return {
-        component: proto.component ?? "",
-        name: proto.name ?? "",
     };
 }
 
@@ -1040,27 +1020,4 @@ export function eventToDisplayEvent(evr: (Event & { source?: string }) | Display
     } else {
         return evr;
     }
-}
-
-export function fileTransferState(value?: Proto.IFileTransferState) {
-    return ({
-        downlinkCompleted: value?.downlinkCompleted?.map((ft) => ({
-            ...ft,
-            size: longOrNumberToNumber(ft.size ?? 0),
-        })),
-        uplinkCompleted: value?.uplinkCompleted?.map((ft) => ({
-            ...ft,
-            size: longOrNumberToNumber(ft.size ?? 0),
-        })),
-        downlinkInProgress: value?.downlinkInProgress?.map((ft) => ({
-            ...ft,
-            progress: longOrNumberToNumber(ft.progress ?? 0),
-            size: longOrNumberToNumber(ft.size ?? 0),
-        })),
-        uplinkInProgress: value?.uplinkInProgress?.map((ft) => ({
-            ...ft,
-            progress: longOrNumberToNumber(ft.progress ?? 0),
-            size: longOrNumberToNumber(ft.size ?? 0),
-        }))
-    });
 }

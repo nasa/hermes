@@ -1,5 +1,4 @@
-import { ChannelQuery, ChannelRef, MyQuery, ResolvedQuery, TransformRef } from "types";
-import { DataQueryRequest } from "@grafana/data";
+import { MyQuery, ParameterQuery, ParameterRef, ResolvedQuery, TransformRef } from "types";
 
 // token for user transforms
 export const VALUE_TOKEN = '$__value';
@@ -11,22 +10,22 @@ const TRAILING_OP_PATTERN = /[-+*/%^<>=~|&]$/;
 const LEADING_OP_PATTERN = /^[*/%^<>=|&]/;
 
 
-// Resolve channel references to concrete { component, name } pairs.
-export function resolveChannels(
-    channels: ChannelQuery[],
+// Resolve parameter references to concrete { spaceSystem, name } pairs.
+export function resolveParameters(
+    parameters: ParameterQuery[],
     replace: (value: string) => string,
-    known: ChannelRef[]
-): ChannelRef[] {
-    return channels.map((ch) => {
-        if (ch.raw === undefined) {
-            return { component: replace(ch.component), name: replace(ch.name) };
+    known: ParameterRef[]
+): ParameterRef[] {
+    return parameters.map((p) => {
+        if (p.raw === undefined) {
+            return { spaceSystem: replace(p.spaceSystem), name: replace(p.name) };
         }
-        const expanded = replace(ch.raw);
-        const match = known.find((k) => `${k.component}.${k.name}` === expanded);
+        const expanded = replace(p.raw);
+        const match = known.find((k) => `${k.spaceSystem}/${k.name}` === expanded);
         if (match) {
-            return { component: match.component, name: match.name };
+            return { spaceSystem: match.spaceSystem, name: match.name };
         }
-        return { component: expanded, name: '' };
+        return { spaceSystem: expanded, name: '' };
     });
 }
 
@@ -34,21 +33,22 @@ export function resolveChannels(
 export function resolveQuery(
     query: MyQuery,
     replace: (value: string) => string,
-    known: ChannelRef[] = []
+    known: ParameterRef[] = []
 ): ResolvedQuery {
     return {
         ...query,
-        channels: resolveChannels(query.channels ?? [], replace, known),
-        sources: query.sources?.map(replace) ?? [],
-        keys: query.keys?.map((k) => ({
-            component: replace(k.component),
-            channel: replace(k.channel),
-            key: replace(k.key),
+        rawSql: query.rawSql === undefined ? undefined : replace(query.rawSql),
+        parameters: resolveParameters(query.parameters ?? [], replace, known),
+        instances: query.instances?.map(replace) ?? [],
+        members: query.members?.map((m) => ({
+            spaceSystem: replace(m.spaceSystem),
+            parameter: replace(m.parameter),
+            member: replace(m.member),
         })) ?? [],
         transforms: query.transforms?.map((t) => ({
-            component: replace(t.component),
-            channel: replace(t.channel),
-            targetKey: t.targetKey === undefined ? undefined : replace(t.targetKey),
+            spaceSystem: replace(t.spaceSystem),
+            parameter: replace(t.parameter),
+            member: t.member === undefined ? undefined : replace(t.member),
             expr: replace(t.expr),
             name: t.name === undefined ? undefined : replace(t.name),
         })) ?? [],
@@ -140,17 +140,20 @@ export function bindValueToken(expr: string, column: string): string {
 }
 
 function applicableTransforms(q: ResolvedQuery): Array<{ t: TransformRef; expr: string }> {
-    const channels = q.channels ?? [];
-    const matchesSelectedChannel = (t: TransformRef) =>
-        channels.some((ch) => t.component === ch.component && t.channel === ch.name);
+    const parameters = q.parameters ?? [];
+    const matchesSelectedParameter = (t: TransformRef) =>
+        parameters.some((p) => t.spaceSystem === p.spaceSystem && t.parameter === p.name);
 
     const usable = (q.transforms ?? [])
         .map((t) => ({ t, expr: normalizeTransform(t.expr) }))
         .filter((e): e is { t: TransformRef; expr: string } => e.expr !== undefined)
         .filter(({ expr }) => validateExpression(expr) === undefined)
-        .filter(({ t }) => matchesSelectedChannel(t));
+        .filter(({ t }) => matchesSelectedParameter(t));
 
-    return [...usable.filter(({ t }) => !!t.targetKey), ...usable.filter(({ t }) => !t.targetKey)];
+    return [
+        ...usable.filter(({ t }) => t.member !== undefined),
+        ...usable.filter(({ t }) => t.member === undefined),
+    ];
 }
 
 export function buildTransformCase(q: ResolvedQuery, column: string): string {
@@ -159,9 +162,10 @@ export function buildTransformCase(q: ResolvedQuery, column: string): string {
         return column;
     }
     const branches = entries.map(({ t, expr }) => {
-        const conditions = [`d.component = ${esc(t.component)}`, `d.name = ${esc(t.channel)}`];
-        if (t.targetKey) {
-            conditions.push(`t.key = ${esc(t.targetKey)}`);
+        const conditions = [`p.space_system = ${esc(t.spaceSystem)}`, `p.name = ${esc(t.parameter)}`];
+        // A scalar's member path is '', so only undefined means the whole parameter.
+        if (t.member !== undefined) {
+            conditions.push(`p.member_path = ${esc(t.member)}`);
         }
         return `WHEN ${conditions.join(' AND ')} THEN ${bindValueToken(expr, column)}`;
     });
@@ -170,112 +174,75 @@ export function buildTransformCase(q: ResolvedQuery, column: string): string {
 
 // Resolve the display-name override for a series identified by its labels, or
 // undefined when no matching transform carries a (non-empty) name. Matching
-// mirrors applicableTransforms: only transforms on a selected channel apply,
-// and a key-specific override wins over a channel-wide one.
+// mirrors applicableTransforms: only transforms on a selected parameter apply,
+// and a member-specific override wins over a parameter-wide one.
 export function aliasForLabels(
     q: ResolvedQuery,
-    labels: { component: string; channel: string; key: string }
+    labels: { space_system: string; parameter: string; member: string }
 ): string | undefined {
-    const channels = q.channels ?? [];
-    const onSelectedChannel = channels.some(
-        (ch) => ch.component === labels.component && ch.name === labels.channel
+    const parameters = q.parameters ?? [];
+    const onSelectedParameter = parameters.some(
+        (p) => p.spaceSystem === labels.space_system && p.name === labels.parameter
     );
-    if (!onSelectedChannel) {
+    if (!onSelectedParameter) {
         return undefined;
     }
 
     const candidates = (q.transforms ?? []).filter(
         (t) =>
-            t.component === labels.component &&
-            t.channel === labels.channel &&
+            t.spaceSystem === labels.space_system &&
+            t.parameter === labels.parameter &&
             (t.name ?? '').trim() !== '' &&
-            (t.targetKey === undefined || t.targetKey === labels.key)
+            (t.member === undefined || t.member === labels.member)
     );
-    // Prefer a key-specific override over a channel-wide one.
+    // Prefer a member-specific override over a parameter-wide one.
     const match =
-        candidates.find((t) => t.targetKey !== undefined) ??
-        candidates.find((t) => t.targetKey === undefined);
+        candidates.find((t) => t.member !== undefined) ??
+        candidates.find((t) => t.member === undefined);
     return match ? match.name!.trim() : undefined;
 }
 
-export function buildQuery(q: ResolvedQuery, options: DataQueryRequest): string {
-    const { from, to } = buildQueryOptions(q, options);
-    switch (q.queryType) {
-        case "events":
-            return buildEventsQuery(q, from, to);
-        case "telemetry":
-            return buildTelemetryQuery(q, from, to);
-        default:
-            throw new Error(`Invalid query type: ${q.queryType}`);
-    }
+export function buildQuery(q: ResolvedQuery): string {
+    return buildTelemetryQuery(q, q.timeOverrideFrom, q.timeOverrideTo);
 }
 
-export function buildQueryOptions(q: ResolvedQuery, options: DataQueryRequest): { from: string; to: string } {
-    let from = options.range.from.toISOString();
-    let to = options.range.to.toISOString();
-    if (q.timeOverrideFrom) {
-        from = q.timeOverrideFrom;
-    }
-    if (q.timeOverrideTo) {
-        to = q.timeOverrideTo;
+export function buildTelemetryQuery(q: ResolvedQuery, from?: string, to?: string): string {
+    if (!q.parameters || q.parameters.length === 0) {
+        throw new Error("No parameters specified for query");
     }
 
-    return { from, to }
-}
-
-export function buildEventsQuery(q: ResolvedQuery, from: string, to: string): string {
-    return format(
-`SELECT
-	e.%s,
-	d.component,
-	d.name,
-	d.severity,
-	e.message,
-	e.source,
-	e.args::text AS arguments
-FROM eventDefs d
-JOIN events e ON e.eventDefId = d.id
-WHERE (%s::text[] = '{}' OR e.source = ANY(%s))
-  AND e.%s >= %s
-  AND e.%s <= %s
-ORDER BY e.%s ASC;`,
-        q.timeField, escArr(q.sources), escArr(q.sources),
-        q.timeField, escDate(from), q.timeField, escDate(to), q.timeField);
-}
-
-export function buildTelemetryQuery(q: ResolvedQuery, from: string, to: string): string {
-    if (!q.channels || q.channels.length === 0) {
-        throw new Error("No telemetry channels specified for query");
-    }
-
-    // Build a per-channel predicate so that keys selected on one channel do not
-    // filter out rows from other channels (e.g. scalar channels whose only key
-    // is "value"). Each channel matches all of its keys unless specific keys are
-    // selected for that channel.
-    const channelClauses = q.channels.map((ch) => {
-        const chKeys = q.keys.filter(
-            (k) => k.component === ch.component && k.channel === ch.name
+    // Each parameter gets its own clause so members picked for one parameter don't
+    // filter out another parameter's rows. A parameter with none picked matches all
+    // of its members.
+    const parameterClauses = q.parameters.map((param) => {
+        const members = q.members.filter(
+            (m) => m.spaceSystem === param.spaceSystem && m.parameter === param.name
         );
-        if (chKeys.length) {
-            return `(d.component = ${esc(ch.component)} AND d.name = ${esc(ch.name)} AND t.key LIKE ANY(${escArr(chKeys.map(k => k.key + "%"))}))`;
+        if (members.length) {
+            return `(p.space_system = ${esc(param.spaceSystem)} AND p.name = ${esc(param.name)} AND p.member_path = ANY(${escArr(members.map(m => m.member))}))`;
         }
-        return `(d.component = ${esc(ch.component)} AND d.name = ${esc(ch.name)})`;
+        return `(p.space_system = ${esc(param.spaceSystem)} AND p.name = ${esc(param.name)})`;
     });
-    const channelPredicate = channelClauses.join("\n\t\t       OR ");
+    const parameterPredicate = parameterClauses.join("\n\t\t       OR ");
+
+    // A bound with no override becomes a macro, which the backend expands to the dashboard time range.
+    const fromBound = from ? `v.${q.timeField} >= ${escDate(from)}` : `$__timeFrom(v.${q.timeField})`;
+    const toBound = to ? `v.${q.timeField} <= ${escDate(to)}` : `$__timeTo(v.${q.timeField})`;
 
     let intervalExpr;
-    if (q.aggregation !== "raw" && q.aggregation !== "deriv") {
-        intervalExpr = `time_bucket($__interval, t.${q.timeField})`;
+    if (q.aggregation !== "raw" && q.aggregation !== "deriv" && q.aggregation !== "latest") {
+        intervalExpr = `time_bucket($__interval, v.${q.timeField})`;
     } else {
-        intervalExpr = `t.${q.timeField}`;
+        intervalExpr = `v.${q.timeField}`;
     }
 
-    // Apply transforms to numeric columns ONLY
-    const intCol = buildTransformCase(q, "t.integral::double precision");
-    const floatCol = buildTransformCase(q, "t.floating::double precision");
-    const boolCol = "t.boolval::int::double precision";
-    const strCol = "t.string";
-    const bytesCol = "t.bytes";
+    // Apply transforms to numeric columns ONLY. The recorder stores UINT64 as
+    // its raw 64 bits, so we add 2^64 back when int_value comes out negative.
+    const intCol = buildTransformCase(q, "(CASE WHEN p.value_type = 'UINT64' AND v.int_value < 0 THEN v.int_value + 18446744073709551616 ELSE v.int_value END)::double precision");
+    const floatCol = buildTransformCase(q, "v.float_value");
+    const boolCol = "v.bool_value::int::double precision";
+    const strCol = "v.string_value";
+    const bytesCol = "v.binary_value";
 
     // wrap builds the aggregation expression for a column. numFn is applied to
     // numeric columns and strFn to the string column (defaults to numFn).
@@ -286,9 +253,11 @@ export function buildTelemetryQuery(q: ResolvedQuery, from: string, to: string):
     const nullify = () => "NULL";
     const plain = (col: string) => col;
     const call = (fn: string) => (col: string) => `${fn}(${col})`;
-    const ordered = (fn: string) => (col: string) => `${fn}(${col}, t.${q.timeField})`;
+    const ordered = (fn: string) => (col: string) => `${fn}(${col}, v.${q.timeField})`;
 
-    let groupByExpr = `GROUP BY time_bucket, d.component, d.name, t.source, t.valueType, t.key`;
+    // Postgres lets us select p's other columns without grouping by them,
+    // because p.id is its primary key.
+    let groupByExpr = `GROUP BY time_bucket, p.id`;
     let aggInt: string, aggFloat: string, aggBool: string, aggStr: string, aggBytes: string;
     switch (q.aggregation) {
         case "raw":
@@ -306,7 +275,8 @@ export function buildTelemetryQuery(q: ResolvedQuery, from: string, to: string):
             [aggInt, aggFloat, aggBool, aggStr, aggBytes] = wrap(call(q.aggregation.toUpperCase()), call(q.aggregation.toUpperCase()), nullify);
             break;
         case "count":
-            [aggInt, aggFloat, aggBool, aggStr, aggBytes] = wrap(call("COUNT"), (col) => `COUNT(${col})::text`);
+            // Every value type's count goes in the float column, so query.go can show it as a number
+            [aggInt, aggFloat, aggBool, aggStr, aggBytes] = ["NULL", "COUNT(*)::double precision", "NULL", "NULL", "NULL"];
             break;
         case "first":
         case "last":
@@ -319,26 +289,26 @@ export function buildTelemetryQuery(q: ResolvedQuery, from: string, to: string):
     const telemetrySql = format(
         `SELECT
 	%s AS time_bucket,
-	d.component,
-	d.name,
-	t.source,
-	t.valueType,
-	t.key,
+	p.space_system,
+	p.name,
+	p.instance,
+	p.value_type,
+	p.member_path,
 	%s AS val_int,
 	%s AS val_float,
 	%s AS val_bool,
 	%s AS val_str,
 	%s AS val_bytes
-FROM telemetryDefs d
-JOIN telemetry t ON t.telemetryDefId = d.id
+FROM parameters p
+JOIN parameter_values v ON v.parameter_id = p.id
 WHERE (%s)
-  AND (%s::text[] = '{}' OR t.source = ANY(%s))
-  AND t.%s >= %s AND t.%s <= %s
+  AND (%s::text[] = '{}' OR p.instance = ANY(%s))
+  AND %s AND %s
 %s
 ORDER BY time_bucket ASC;`,
         intervalExpr, aggInt, aggFloat, aggBool, aggStr, aggBytes,
-        channelPredicate, escArr(q.sources), escArr(q.sources),
-        q.timeField, escDate(from), q.timeField, escDate(to), groupByExpr);
+        parameterPredicate, escArr(q.instances), escArr(q.instances),
+        fromBound, toBound, groupByExpr);
 
     return telemetrySql;
 }
@@ -352,10 +322,12 @@ export function esc(v: string): string {
     return `'${v.replace(/'/g, "''")}'`;
 }
 
+// Inside a Postgres array literal, " and \ need a backslash. esc then handles '.
 export function escArr(arr: string[]): string {
-    return `'{${arr.map(v => `"${v}"`).join(",")}}'`;
+    return esc(`{${arr.map(v => `"${v.replace(/[\\"]/g, "\\$&")}"`).join(",")}}`);
 }
 
+// Keeps the trailing Z, so Postgres reads the bound as UTC rather than in the session's time zone
 export function escDate(d: string): string {
-    return `'${d.replace("T", " ").replace("Z", "")}'`;
+    return esc(d.replace("T", " "));
 }

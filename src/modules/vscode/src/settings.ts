@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 
-import { HostAuthenticationKind } from '@gov.nasa.jpl.hermes/rpc';
 import { TimeFormat } from '@gov.nasa.jpl.hermes/types';
 
 export const names = {
@@ -24,10 +23,7 @@ export const names = {
         }
     },
     host: {
-        remotes: "hermes.host.remotes",
-        binary: "hermes.host.binary",
-        args: "hermes.host.args",
-        bind: "hermes.host.bind",
+        yamcs: "hermes.host.yamcs",
     }
 };
 
@@ -57,7 +53,7 @@ export function showEvr(severity: "DIAGNOSTIC" | "COMMAND" | "ACTIVITY_LO" | "AC
 }
 
 export function getNotebookEvrTimeFormat(): TimeFormat {
-    return getSetting(names.notebook.evr.timeFormat, TimeFormat.SCLK);
+    return getSetting(names.notebook.evr.timeFormat, TimeFormat.UTC);
 }
 
 export function signoffTemplate(): string {
@@ -72,28 +68,18 @@ export function signoffName(): string {
     return getSetting(names.notebook.signoff.name, "OPERATOR NAME");
 }
 
-export interface Remote {
-    key: string;
-    label: string;
-    url: string;
-    authenticationMethod: HostAuthenticationKind;
-    skipTLSVerify: boolean;
-    color?: string;
+export interface Yamcs {
+    // host:port of the yamcs-grpc plugin
+    address: string;
+    processor: string;
+    // Also include parameters directly in a top-level space system
+    includeTopLevel?: boolean;
 }
 
-export function hostBinary(): string | undefined {
-    const b = getSetting(names.host.binary, undefined);
-    return b === "" ? undefined : b;
-}
-
-export function hostBind(): { bindType?: string, bind?: string } {
-    return getSetting(names.host.bind, { bindType: undefined, bind: undefined });
-}
-
-export function hostArgs(): string[] {
-    return getSetting(names.host.args, []);
-}
-
-export function hostRemotes(): Record<string, Remote> {
-    return getSetting(names.host.remotes, {});
+export function hostYamcs(): Yamcs {
+    return {
+        address: "localhost:8091",
+        processor: "realtime",
+        ...getSetting<Partial<Yamcs>>(names.host.yamcs, {}),
+    };
 }

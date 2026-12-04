@@ -23,9 +23,11 @@ import { eventMessaging } from './notebook/evrMessaging';
 import { ShellScriptLanguageProvider } from './kernels/shellscript';
 import { PythonLanguageProvider } from './kernels/python';
 import { UplinkLanguageProvider } from './kernels/uplink';
+import { YamcsLanguage, YamcsNotebookLanguageProvider } from './kernels/yamcs';
 import { DownlinkProvider } from './components/DownlinkViewer';
 import { UplinkProvider } from './components/UplinkViewer';
 import { VscodeApi } from './api';
+import { HermesDictionaryProvider } from './api/Offline';
 import { DebounceEmitter } from './utils/DebounceEmitter';
 
 export class VscodeHermes implements CoreApi {
@@ -35,8 +37,8 @@ export class VscodeHermes implements CoreApi {
     private telemetryTablePanel?: TelemetryTablePanel;
     private telemetryPlotPanel?: TelemetryPlotPanel;
     private connectionViewer?: ConnectionViewer;
-    private downlinkProvider?: DownlinkProvider;
     private uplinkProvider?: UplinkProvider;
+    private downlinkProvider?: DownlinkProvider;
 
     private notebookLanguages: NotebookLanguageManager;
     private dictionaryStatus: Map<string, DictionaryLanguageItem>;
@@ -85,12 +87,21 @@ export class VscodeHermes implements CoreApi {
 
         // Viewers
         this.connectionViewer = new ConnectionViewer(this.extensionPath, this.api, this);
-        this.downlinkProvider = new DownlinkProvider(this.api);
         this.uplinkProvider = new UplinkProvider(this.api);
+        this.downlinkProvider = new DownlinkProvider(this.api);
         this.eventPanel = new EventPanel(this.api, this.extensionPath);
         this.telemetryDb = new TelemetryDatabase(this.api);
         this.telemetryTablePanel = new TelemetryTablePanel(this.telemetryDb, this.extensionPath);
         this.telemetryPlotPanel = new TelemetryPlotPanel(this.telemetryDb, this.extensionPath);
+
+        const yamcsDictionaryItem = new DictionaryLanguageItem(
+            this.extensionContext,
+            this.api,
+            'yamcs',
+            (head) => head.type === 'yamcs',
+        );
+        const yamcsLanguage = new YamcsLanguage(yamcsDictionaryItem);
+        const yamcsNotebook = new YamcsNotebookLanguageProvider(this.api, yamcsLanguage);
 
         this.subscriptions.push(
             this.registerShellscriptBinPath(path.join(this.extensionPath, 'out', 'bin')),
@@ -98,7 +109,7 @@ export class VscodeHermes implements CoreApi {
             vscode.commands.registerCommand('hermes.applyWorkspaceEdit', vscode.workspace.applyEdit),
 
             // Hermes Notebook support
-            ...NotebookController.registerCommands(),
+            ...NotebookController.registerCommands(this.api),
             vscode.workspace.registerNotebookSerializer('hermes.notebook', new HermesNotebookSerializer()),
             vscode.window.registerCustomEditorProvider('hermes.evr', new EventViewer(this.extensionPath, 'hermes.evr'), {
                 webviewOptions: {
@@ -113,6 +124,7 @@ export class VscodeHermes implements CoreApi {
             this.telemetryTablePanel,
             this.telemetryPlotPanel,
             this.connectionViewer,
+            this.downlinkProvider,
 
             this.registerNotebookType("hermes.notebook"),
             this.registerNotebookType("jupyter-notebook"),
@@ -120,6 +132,20 @@ export class VscodeHermes implements CoreApi {
             this.registerNotebookLanguageProvider('python', new PythonLanguageProvider(this)),
             this.registerNotebookLanguageProvider('shellscript', new ShellScriptLanguageProvider(this)),
             this.registerNotebookLanguageProvider('uplink', new UplinkLanguageProvider(this.api)),
+            this.registerNotebookLanguageProvider('yamcs', yamcsNotebook),
+            this.registerLanguageDictionaryItem(yamcsDictionaryItem),
+            this.registerDictionaryProvider('hermes', new HermesDictionaryProvider()),
+            // Each YAMCS mode connection holds the id of the dictionary built from its instance. We select the first
+            // connection's dictionary whenever YAMCS mode connects.
+            this.api.onFswChange((fsws) => {
+                const dictionary = fsws.find((f) => f.type === 'yamcs')?.dictionary;
+                if (dictionary) {
+                    yamcsDictionaryItem.set(dictionary);
+                }
+            }),
+            yamcsDictionaryItem,
+            yamcsLanguage,
+            yamcsNotebook,
 
             eventMessaging(),
         );
@@ -135,13 +161,13 @@ export class VscodeHermes implements CoreApi {
             this.log.info('Refreshing connection viewer');
             this.connectionViewer.refresh();
         }
-        if (this.downlinkProvider) {
-            this.log.info('Refreshing downlink provider');
-            this.downlinkProvider.refresh();
-        }
         if (this.uplinkProvider) {
             this.log.info('Refreshing uplink provider');
             this.uplinkProvider.refresh();
+        }
+        if (this.downlinkProvider) {
+            this.log.info('Refreshing downlink provider');
+            this.downlinkProvider.refresh();
         }
 
         // Reload external dictionaries from all providers

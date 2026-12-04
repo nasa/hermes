@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import moment from 'moment';
 
-import { Settings } from '@gov.nasa.jpl.hermes/vscode';
+import * as Hermes from '@gov.nasa.jpl.hermes/api';
+import { Settings, unconnectedYamcsTargets } from '@gov.nasa.jpl.hermes/vscode';
 import { NotebookLanguageManager } from './NotebookLanguageManager';
 
 export class NotebookController implements vscode.Disposable {
@@ -36,7 +37,29 @@ export class NotebookController implements vscode.Disposable {
         return template;
     }
 
-    static registerCommands(): vscode.Disposable[] {
+    // Sets the target connection of every F Prime and YAMCS cell in the active notebook
+    private static async setCellTargets(api: Hermes.Api) {
+        const notebook = vscode.window.activeNotebookEditor?.notebook;
+        if (!notebook) {
+            return;
+        }
+        const ids = (await api.allFsw()).filter((fsw) => fsw.sequence).map((fsw) => fsw.id).sort();
+        const unconnected = await unconnectedYamcsTargets(api, ids);
+        const items = [...ids.map((label) => ({ label })), ...unconnected.map((label) => ({ label, description: 'not connected' }))];
+        const fsw = (await vscode.window.showQuickPick(items, { title: 'Target connection for every F Prime and YAMCS cell' }))?.label;
+        if (!fsw) {
+            return;
+        }
+
+        // Only F Prime and YAMCS cells read a target, so we leave the other cells' metadata alone
+        const edit = new vscode.WorkspaceEdit();
+        edit.set(notebook.uri, notebook.getCells()
+            .filter((cell) => cell.document.languageId === 'fprime' || cell.document.languageId === 'yamcs')
+            .map((cell) => vscode.NotebookEdit.updateCellMetadata(cell.index, { ...cell.metadata, hermes: { ...cell.metadata.hermes, fsw } })));
+        await vscode.workspace.applyEdit(edit);
+    }
+
+    static registerCommands(api: Hermes.Api): vscode.Disposable[] {
         return [
             vscode.commands.registerCommand('hermes.testbed.signoff', async (cell: vscode.NotebookCell) => {
                 // Add a signoff to the notebook cell
@@ -49,7 +72,8 @@ export class NotebookController implements vscode.Disposable {
                 const wsEdit = new vscode.WorkspaceEdit();
                 wsEdit.set(cell.notebook.uri, [nbEdit]);
                 vscode.workspace.applyEdit(wsEdit);
-            })
+            }),
+            vscode.commands.registerCommand('hermes.notebook.setCellTargets', () => NotebookController.setCellTargets(api)),
         ];
     }
 

@@ -22,7 +22,11 @@ tr {
     border: 1px solid rgba(0, 0, 0, 0);
 }
 
-.fatal {
+/* fprime-yamcs converts each F Prime severity to a YAMCS one, such as ACTIVITY_HI to WATCH, so we color both the same. */
+
+.fatal,
+.critical,
+.severe {
     background-color: #ff5e66 !important;
     color: #f1f1f2;
 }
@@ -31,11 +35,14 @@ tr {
     background-color: #f7000c !important;
 }
 
-.fatal:hover {
+.fatal:hover,
+.critical:hover,
+.severe:hover {
     background-color: #ff2b36 !important;
 }
 
-.warning_hi {
+.warning_hi,
+.distress {
     background-color: #FEA500 !important;
 }
 
@@ -43,11 +50,13 @@ tr {
     background-color: #986300 !important;
 }
 
-.warning_hi:hover {
+.warning_hi:hover,
+.distress:hover {
     background-color: #cb8400 !important;
 }
 
-.warning_lo {
+.warning_lo,
+.warning {
     background-color: #F0F001 !important;
 }
 
@@ -55,11 +64,13 @@ tr {
     background-color: #8a8a01 !important;
 }
 
-.warning_lo:hover {
+.warning_lo:hover,
+.warning:hover {
     background-color: #bdbd01 !important;
 }
 
-.activity_hi {
+.activity_hi,
+.watch {
     background-color: #666666 !important;
     color: #f1f1f2;
 }
@@ -68,11 +79,13 @@ tr {
     background-color: #333 !important;
 }
 
-.activity_hi:hover {
+.activity_hi:hover,
+.watch:hover {
     background-color: #4d4d4d !important;
 }
 
-.activity_lo {
+.activity_lo,
+.info {
     background-color: #D3D3D3 !important;
 }
 
@@ -80,7 +93,8 @@ tr {
     background-color: #a0a0a0 !important;
 }
 
-.activity_lo:hover {
+.activity_lo:hover,
+.info:hover {
     background-color: #bababa !important;
 }
 

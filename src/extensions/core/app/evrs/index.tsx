@@ -16,37 +16,22 @@ import {
 
 import VscodeToolbarButton from "@vscode-elements/react-elements/dist/components/VscodeToolbarButton";
 
-import { TimeFormat, DisplayEvent, EvrSeverity } from '@gov.nasa.jpl.hermes/types';
+import { TimeFormat } from '@gov.nasa.jpl.hermes/types';
 
 import { getMessages } from '@gov.nasa.jpl.hermes/vscode/browser';
-import type { BackendMessage, FrontendMessage } from '../../common/evrs';
+import type { BackendMessage, EventRow, FrontendMessage } from '../../common/evrs';
+import { formatTime } from '../../common/timeFormat';
 
 import './style.css';
 import AnnotatedMultiSelect from '../common/AnnotatedMultiSelect';
 
 const messages = getMessages<FrontendMessage, BackendMessage>();
 
-interface IndexedEvr extends DisplayEvent {
+interface IndexedEvr extends EventRow {
     index: number;
 }
 
-type EvrSeverityFilter = EvrSeverity | '*';
-
-const localTimeOffset = (new Date()).getTimezoneOffset() * 60000; //offset in milliseconds
-
-function formatTime(
-    evr: DisplayEvent,
-    format: TimeFormat
-) {
-    switch (format) {
-        case TimeFormat.UTC:
-            return new Date(evr.time).toISOString();
-        case TimeFormat.LOCAL:
-            return new Date(evr.time - localTimeOffset).toISOString().slice(0, -1);
-        case TimeFormat.SCLK:
-            return (evr.sclk).toFixed(4);
-    }
-}
+type EvrSeverityFilter = EventRow['severity'] | '*';
 
 export function EvrTable() {
     const jsScrolling = React.useRef<boolean>(false);
@@ -63,11 +48,11 @@ export function EvrTable() {
     const [filteredSources, setFilteredSources] = useState<string[]>(['*']);
     const [filteredSeverities, setFilteredSeverities] = useState<EvrSeverityFilter[]>(['*']);
 
-    const [timeFormat, setTimeFormat] = useState<TimeFormat>(TimeFormat.SCLK);
+    const [timeFormat, setTimeFormat] = useState<TimeFormat>(TimeFormat.UTC);
 
     const sourcesSevStr = useMemo(() => {
         const srcs = new Set<string>();
-        const sevs = new Set<EvrSeverity>();
+        const sevs = new Set<EventRow['severity']>();
         for (const evr of evrs) {
             srcs.add(evr.source);
             sevs.add(evr.severity);
@@ -364,7 +349,7 @@ export function EvrTable() {
                         placeholder='Filter Events'
                         style={{ flexGrow: 1, fontWeight: 400 }}
                         value={filter}
-                        onChange={(e: any) => setFilter(e.target.value)}
+                        onInput={(e: any) => setFilter(e.target.value)}
                     />
                 </div>
                 <VscodeCheckbox

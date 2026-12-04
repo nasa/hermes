@@ -21,7 +21,8 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
         const contents: string[] = [];
 
         const metaline = (tag: Encoding3.Tag) => {
-            return `<!-- hermes: ${JSON.stringify(tag)} -->`;
+            // The line is an HTML comment, which ends at the first -->, so we write the > of any --> in the JSON as \u003e
+            return `<!-- hermes: ${JSON.stringify(tag).replace(/-->/g, '--\\u003e')} -->`;
         };
 
         contents.push(metaline({ type: Encoding3.TagType.VERSION, value: ENCODING_VERSION }));
@@ -65,11 +66,14 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                     }));
 
                     switch (item.mime) {
+                        // We save these types, and any type not listed here, as text. The loader skips the line after an item's
+                        // start tag, so if we wrote nothing, it would skip the item's end tag and load the next cell empty.
                         case 'text/plain':
                         case 'application/vnd.code.notebook.stdout':
                         case 'application/vnd.code.notebook.stderr':
                         case 'application/vnd.code.notebook.error':
                         case 'application/json':
+                        default:
                             contents.push('<details><summary>Execution Outputs</summary><pre>');
                             contents.push(textDecoder.decode(item.data));
                             contents.push('</pre></details>');
@@ -88,7 +92,7 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                                 }
                             }).filter(v => v !== null);
                             const tableRows = evrs.map(evr => (
-                                `|${evr.source}|${evr.sclk?.toFixed(6)}|${evr.time?.toFixed(6)}|${evr.severity}|${evr.component}|${evr.name}|${evr.message?.replace(/(\||\n)/g, "&#124;")}|`
+                                `|${evr.source}|${evr.sclk?.toFixed(6) ?? ''}|${evr.time?.toFixed(0) ?? ''}|${evr.severity}|${evr.component}|${evr.name}|${evr.message?.replace(/(\||\n)/g, "&#124;")}|`
                             ));
 
                             contents.push(...tableRows);
@@ -118,6 +122,11 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
         const contents = textDecoder.decode(content);
 
         const file = contents.split('\n');
+
+        // A Markdown file that Hermes didn't write has no tags, so we open all of its text as one Markdown cell
+        if (contents.trim() !== '' && !file.some((line) => line.startsWith('<!-- hermes: '))) {
+            return new vscode.NotebookData([new vscode.NotebookCellData(vscode.NotebookCellKind.Markup, contents, 'markdown')]);
+        }
 
         const parseMeta = (line: string) => {
             if (!line.startsWith('<!-- hermes: ')) {
@@ -203,7 +212,8 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                                 continue;
                             }
 
-                            cell.outputs = [];
+                            // Each output of a cell has its own start tag, so we keep the outputs the cell already has
+                            cell.outputs ??= [];
                             break;
                         case Encoding3.TagType.OUTPUT_END:
                             break;
@@ -214,7 +224,7 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                             lineNo++; // skip the item prefix line
                             break;
                         case Encoding3.TagType.OUTPUT_ITEM_END:
-                            // Remove the item closer line
+                            // Remove the blank line that the serializer writes after an item
                             outputContents.pop();
 
                             if (!outputMime) {
@@ -239,7 +249,8 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                                         break;
                                     case 3.1:
                                         // Remove the markdown table header/footer
-                                        outputContents = outputContents.slice(3, -1);
+                                        // An empty table is saved with one blank line in place of its rows, and we drop that line
+                                        outputContents = outputContents.slice(3, -1).filter((row) => row !== '');
 
                                         cell?.outputs?.push(
                                             new vscode.NotebookCellOutput([
@@ -269,6 +280,11 @@ export class HermesNotebookSerializer implements vscode.NotebookSerializer {
                                         break;
                                 }
                             } else {
+                                // The serializer writes a closing </pre></details> line after the text, and we drop that line. A version 3
+                                // notebook may not have the line, so we check for it first.
+                                if (outputContents[outputContents.length - 1] === '</pre></details>') {
+                                    outputContents.pop();
+                                }
                                 cell?.outputs?.push(
                                     new vscode.NotebookCellOutput([
                                         new vscode.NotebookCellOutputItem(

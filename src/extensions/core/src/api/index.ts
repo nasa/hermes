@@ -4,6 +4,7 @@ import * as Hermes from '@gov.nasa.jpl.hermes/api';
 import { BackendProvider } from '@gov.nasa.jpl.hermes/vscode';
 import { Proto, Sourced, Event, Telemetry } from '@gov.nasa.jpl.hermes/types';
 import { Offline } from './Offline';
+import { Yamcs, YamcsEventHandler, YamcsEventSource, YamcsParameterHandler, YamcsParameterSource } from './Yamcs';
 
 /**
  * VscodeApi wraps the actual API implementation and maintains stable
@@ -11,15 +12,13 @@ import { Offline } from './Offline';
  * extension to change backend connections without requiring a window reload
  * or re-subscribing to events.
  */
-export class VscodeApi implements Hermes.Api {
+export class VscodeApi implements Hermes.Api, YamcsParameterSource, YamcsEventSource {
     private _onContextRefresh = new vscode.EventEmitter<void>();
     onContextRefresh = this._onContextRefresh.event;
 
     private providers: Map<string, BackendProvider<any>>;
 
     private _onFswChange = new vscode.EventEmitter<Hermes.Fsw[]>();
-    private _onProvidersChange = new vscode.EventEmitter<Proto.IProfileProvider[]>();
-    private _onProfilesChange = new vscode.EventEmitter<Record<string, Proto.IStatefulProfile>>();
     private _onDictionaryChange = new vscode.EventEmitter<Record<string, Proto.IDictionaryHead>>();
     private _onDownlink = new vscode.EventEmitter<Proto.IFileDownlink>();
     private _onUplink = new vscode.EventEmitter<Proto.IFileUplink>();
@@ -27,14 +26,16 @@ export class VscodeApi implements Hermes.Api {
 
     private eventSubscribers = new Map<(pkt: Sourced<Event>) => void, Proto.IBusFilter | undefined>();
     private telemetrySubscribers = new Map<(pkt: Sourced<Telemetry>) => void, Proto.IBusFilter | undefined>();
+    private yamcsSubscribers = new Set<YamcsParameterHandler>();
+    private yamcsEventSubscribers = new Set<YamcsEventHandler>();
 
     private apiSubscriptions: vscode.Disposable[] = [];
     private eventSubscriptions = new Map<(pkt: Sourced<Event>) => void, vscode.Disposable>();
     private telemetrySubscriptions = new Map<(pkt: Sourced<Telemetry>) => void, vscode.Disposable>();
+    private yamcsSubscriptions = new Map<YamcsParameterHandler, vscode.Disposable>();
+    private yamcsEventSubscriptions = new Map<YamcsEventHandler, vscode.Disposable>();
 
     onFswChange = this._onFswChange.event;
-    onProvidersChange = this._onProvidersChange.event;
-    onProfilesChange = this._onProfilesChange.event;
     onDictionaryChange = this._onDictionaryChange.event;
     onFileDownlink = this._onDownlink.event;
     onFileUplink = this._onUplink.event;
@@ -131,9 +132,11 @@ export class VscodeApi implements Hermes.Api {
         if (this.currentApi) {
             this.log.info('Disposing old API connection');
             this.currentApi.dispose();
+            // We clear currentApi before firing, so a listener that calls allFsw right away gets no connections
+            this.currentApi = undefined;
+            // The next backend may be Offline mode, which never reports connections, so we report the old ones gone
+            this._onFswChange.fire([]);
         }
-
-        this.currentApi = undefined;
     }
 
     async exited() {
@@ -175,6 +178,7 @@ export class VscodeApi implements Hermes.Api {
         this.primaryItem.color = undefined;
         this.primaryItem.text = `$(${this.currentProvider.icon}) Hermes: ${this.currentProvider.title}`;
         this.primaryItem.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
+        this.primaryItem.tooltip = "Change Mode or Restart";
         this.primaryItem.command = "hermes.host.changeMode";
 
         this.secondaryItem.color = undefined;
@@ -202,7 +206,8 @@ export class VscodeApi implements Hermes.Api {
         }
 
         this.cleanup();
-        this.cancelActivate = new vscode.CancellationTokenSource();
+        const cancel = new vscode.CancellationTokenSource();
+        this.cancelActivate = cancel;
 
         this.primaryItem.show();
         this.secondaryItem.hide();
@@ -223,12 +228,30 @@ export class VscodeApi implements Hermes.Api {
 
         this.primaryItem.text = "$(sync~spin) Hermes: Connecting...";
 
-        this.currentApi = await provider.provideBackendApi(
-            newState,
-            this.context,
-            this.log,
-            this.cancelActivate.token
-        );
+        let api: Hermes.Api;
+        try {
+            api = await provider.provideBackendApi(
+                newState,
+                this.context,
+                this.log,
+                cancel.token
+            );
+        } catch (err) {
+            // We return without an error when a newer update has replaced cancelActivate. The
+            // hermes.host.set command, which calls us, answers an error with invalidate, and that
+            // cancels the newer connect too.
+            if (this.cancelActivate !== cancel) {
+                return;
+            }
+            throw err;
+        }
+        // We dispose a backend that arrives after a newer update has taken over. A cancelled connect can
+        // still succeed, since Offline.activate never reads its token.
+        if (this.cancelActivate !== cancel) {
+            api.dispose();
+            return;
+        }
+        this.currentApi = api;
 
         this.primaryItem.color = undefined;
         this.primaryItem.text = `$(${provider.icon}) Hermes: ${provider.title}`;
@@ -247,13 +270,16 @@ export class VscodeApi implements Hermes.Api {
         // Wire up event forwarding for simple events
         this.apiSubscriptions.push(
             this.currentApi.onFswChange(data => this._onFswChange.fire(data)),
-            this.currentApi.onProvidersChange(data => this._onProvidersChange.fire(data)),
-            this.currentApi.onProfilesChange(data => this._onProfilesChange.fire(data)),
             this.currentApi.onDictionaryChange(data => this._onDictionaryChange.fire(data)),
             this.currentApi.onFileDownlink(data => this._onDownlink.fire(data)),
             this.currentApi.onFileUplink(data => this._onUplink.fire(data)),
             this.currentApi.onFileTransfer(data => this._onFileTransfer.fire(data)),
         );
+        // The backend loaded its dictionaries before we subscribed to its changes, so we send them now. A language item
+        // that couldn't load its saved dictionary at startup tries again once a change lists it.
+        this.currentApi.allDictionaries().then((all) => this._onDictionaryChange.fire(all));
+        // We send its uploads too, so the Uplink view stops listing the old backend's
+        this.currentApi.getFileTransferState().then((state) => this._onFileTransfer.fire(state));
 
         // Resubscribe all tracked event handlers
         for (const [handler, filter] of this.eventSubscribers.entries()) {
@@ -267,6 +293,22 @@ export class VscodeApi implements Hermes.Api {
             const subscription = this.currentApi.onTelemetry(handler, filter);
             this.telemetrySubscriptions.set(handler, subscription);
             this.apiSubscriptions.push(subscription);
+        }
+
+        // Resubscribe all tracked YAMCS parameter and event handlers
+        if (this.currentApi instanceof Yamcs) {
+            for (const handler of this.yamcsSubscribers) {
+                const subscription = this.currentApi.onYamcsParameters(handler);
+                this.yamcsSubscriptions.set(handler, subscription);
+                this.apiSubscriptions.push(subscription);
+            }
+            for (const handler of this.yamcsEventSubscribers) {
+                const subscription = this.currentApi.onYamcsEvents(handler);
+                this.yamcsEventSubscriptions.set(handler, subscription);
+                this.apiSubscriptions.push(subscription);
+            }
+            // We show the health of YAMCS's links in the status bar, and remove it when Hermes leaves YAMCS mode
+            this.apiSubscriptions.push(this.currentApi.showLinkHealth());
         }
 
         this._onContextRefresh.fire();
@@ -302,7 +344,7 @@ export class VscodeApi implements Hermes.Api {
             {
                 iconPath: new vscode.ThemeIcon("sync"),
                 label: "Reconnect",
-                description: "Reconnect/Rerun the current backend",
+                description: "Connect again with the same mode and address",
                 reconnect: true,
             }
         ];
@@ -386,6 +428,38 @@ export class VscodeApi implements Hermes.Api {
         };
     }
 
+    onYamcsParameters(handler: YamcsParameterHandler): vscode.Disposable {
+        this.yamcsSubscribers.add(handler);
+
+        if (this.currentApi instanceof Yamcs) {
+            this.yamcsSubscriptions.set(handler, this.currentApi.onYamcsParameters(handler));
+        }
+
+        return {
+            dispose: () => {
+                this.yamcsSubscribers.delete(handler);
+                this.yamcsSubscriptions.get(handler)?.dispose();
+                this.yamcsSubscriptions.delete(handler);
+            }
+        };
+    }
+
+    onYamcsEvents(handler: YamcsEventHandler): vscode.Disposable {
+        this.yamcsEventSubscribers.add(handler);
+
+        if (this.currentApi instanceof Yamcs) {
+            this.yamcsEventSubscriptions.set(handler, this.currentApi.onYamcsEvents(handler));
+        }
+
+        return {
+            dispose: () => {
+                this.yamcsEventSubscribers.delete(handler);
+                this.yamcsEventSubscriptions.get(handler)?.dispose();
+                this.yamcsEventSubscriptions.delete(handler);
+            }
+        };
+    }
+
     // Delegate all other API methods to the current implementation
     getFsw(id: string, token?: vscode.CancellationToken): Promise<Hermes.Fsw> {
         if (!this.currentApi) {
@@ -399,55 +473,6 @@ export class VscodeApi implements Hermes.Api {
             return Promise.resolve([]);
         }
         return this.currentApi.allFsw(token);
-    }
-
-    startProfile(id: string, token?: vscode.CancellationToken): Promise<void> {
-        if (!this.currentApi) {
-            return Promise.reject(new Error('No API available'));
-        }
-        return this.currentApi.startProfile(id, token);
-    }
-
-    stopProfile(id: string, token?: vscode.CancellationToken): Promise<void> {
-        if (!this.currentApi) {
-            return Promise.reject(new Error('No API available'));
-        }
-        return this.currentApi.stopProfile(id, token);
-    }
-
-    updateProfile(id: string, settings: string, token?: vscode.CancellationToken): Promise<void> {
-        if (!this.currentApi) {
-            return Promise.reject(new Error('No API available'));
-        }
-        return this.currentApi.updateProfile(id, settings, token);
-    }
-
-    addProfile(profile: Hermes.Profile, token?: vscode.CancellationToken): Promise<string> {
-        if (!this.currentApi) {
-            return Promise.reject(new Error('No API available'));
-        }
-        return this.currentApi.addProfile(profile, token);
-    }
-
-    removeProfile(id: string, token?: vscode.CancellationToken): Promise<void> {
-        if (!this.currentApi) {
-            return Promise.reject(new Error('No API available'));
-        }
-        return this.currentApi.removeProfile(id, token);
-    }
-
-    allProfiles(token?: vscode.CancellationToken): Promise<Record<string, Proto.IStatefulProfile>> {
-        if (!this.currentApi) {
-            return Promise.resolve({});
-        }
-        return this.currentApi.allProfiles(token);
-    }
-
-    allProviders(token?: vscode.CancellationToken): Promise<Proto.IProfileProvider[]> {
-        if (!this.currentApi) {
-            return Promise.resolve([]);
-        }
-        return this.currentApi.allProviders(token);
     }
 
     getDictionary(id: string, sections?: readonly string[], token?: vscode.CancellationToken): Promise<Proto.IDictionary> {
@@ -509,8 +534,6 @@ export class VscodeApi implements Hermes.Api {
         this.apiSubscriptions = [];
 
         this._onFswChange.dispose();
-        this._onProvidersChange.dispose();
-        this._onProfilesChange.dispose();
         this._onDictionaryChange.dispose();
         this._onDownlink.dispose();
         this._onUplink.dispose();
@@ -520,8 +543,12 @@ export class VscodeApi implements Hermes.Api {
 
         this.eventSubscribers.clear();
         this.telemetrySubscribers.clear();
+        this.yamcsSubscribers.clear();
+        this.yamcsEventSubscribers.clear();
         this.eventSubscriptions.clear();
         this.telemetrySubscriptions.clear();
+        this.yamcsSubscriptions.clear();
+        this.yamcsEventSubscriptions.clear();
 
         for (const disposable of this.disposables) {
             disposable.dispose();

@@ -3,9 +3,8 @@ package plugin
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
-
-	"github.com/lib/pq"
 )
 
 func scanStrings(rows *sql.Rows) ([]string, error) {
@@ -27,37 +26,23 @@ func scanStrings(rows *sql.Rows) ([]string, error) {
 	return items, nil
 }
 
-func (d *Datasource) handleGetTelemetryComponents(w http.ResponseWriter, r *http.Request) {
-	rows, err := d.db.QueryContext(r.Context(), "SELECT DISTINCT component FROM telemetryDefs ORDER BY component;")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	items, err := scanStrings(rows)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSONResponse(w, items)
+type parameterEntry struct {
+	SpaceSystem string `json:"spaceSystem"`
+	Name        string `json:"name"`
 }
 
-type channelEntry struct {
-	Component string `json:"component"`
-	Name      string `json:"name"`
-}
-
-func (d *Datasource) handleGetTelemetryChannels(w http.ResponseWriter, r *http.Request) {
-	rows, err := d.db.QueryContext(r.Context(), "SELECT component, name FROM telemetryDefs ORDER BY component, name;")
+func (d *Datasource) handleGetTelemetryParameters(w http.ResponseWriter, r *http.Request) {
+	rows, err := d.db.QueryContext(r.Context(), "SELECT DISTINCT space_system, name FROM parameters ORDER BY space_system, name;")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := []channelEntry{}
+	items := []parameterEntry{}
 	for rows.Next() {
-		var entry channelEntry
-		if err := rows.Scan(&entry.Component, &entry.Name); err != nil {
+		var entry parameterEntry
+		if err := rows.Scan(&entry.SpaceSystem, &entry.Name); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -70,8 +55,8 @@ func (d *Datasource) handleGetTelemetryChannels(w http.ResponseWriter, r *http.R
 	writeJSONResponse(w, items)
 }
 
-func (d *Datasource) handleGetTelemetrySources(w http.ResponseWriter, r *http.Request) {
-	rows, err := d.db.QueryContext(r.Context(), "SELECT DISTINCT source FROM telemetry ORDER BY source;")
+func (d *Datasource) handleGetTelemetryInstances(w http.ResponseWriter, r *http.Request) {
+	rows, err := d.db.QueryContext(r.Context(), "SELECT DISTINCT instance FROM parameters ORDER BY instance;")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -84,59 +69,53 @@ func (d *Datasource) handleGetTelemetrySources(w http.ResponseWriter, r *http.Re
 	writeJSONResponse(w, items)
 }
 
-type keyEntry struct {
-	Component string `json:"component"`
-	Channel   string `json:"channel"`
-	Key       string `json:"key"`
+type memberEntry struct {
+	SpaceSystem string `json:"spaceSystem"`
+	Parameter   string `json:"parameter"`
+	Member      string `json:"member"`
 }
 
-func (d *Datasource) handleGetTelemetryKeys(w http.ResponseWriter, r *http.Request) {
-	components := r.URL.Query()["components"]
-	channels := r.URL.Query()["channels"]
-	if len(components) == 0 || len(channels) == 0 {
-		writeJSONResponse(w, []keyEntry{})
+func (d *Datasource) handleTelemetryMembers(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var selected []parameterEntry
+	if err := json.Unmarshal(body, &selected); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(selected) == 0 {
+		writeJSONResponse(w, []memberEntry{})
 		return
 	}
 
+	// DISTINCT drops repeats when a member has had several value types or the
+	// parameter exists in several instances.
 	query := `
-		SELECT DISTINCT d.component, d.name, t.key 
-		FROM telemetry t
-		JOIN telemetryDefs d ON t.telemetryDefId = d.id
-		WHERE d.component = ANY($1) AND d.name = ANY($2) AND t.key IS NOT NULL
-		ORDER BY d.component, d.name, t.key
-		LIMIT 200;`
+		SELECT DISTINCT p.space_system, p.name, p.member_path
+		FROM json_to_recordset($1::json) AS sel("spaceSystem" text, name text)
+		JOIN parameters p ON p.space_system = sel."spaceSystem" AND p.name = sel.name
+		ORDER BY p.space_system, p.name, p.member_path;`
 
-	rows, err := d.db.QueryContext(r.Context(), query, pq.Array(components), pq.Array(channels))
+	rows, err := d.db.QueryContext(r.Context(), query, string(body))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := []keyEntry{}
+	items := []memberEntry{}
 	for rows.Next() {
-		var entry keyEntry
-		if err := rows.Scan(&entry.Component, &entry.Channel, &entry.Key); err != nil {
+		var entry memberEntry
+		if err := rows.Scan(&entry.SpaceSystem, &entry.Parameter, &entry.Member); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		items = append(items, entry)
 	}
 	if err := rows.Err(); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSONResponse(w, items)
-}
-
-func (d *Datasource) handleGetEventSources(w http.ResponseWriter, r *http.Request) {
-	rows, err := d.db.QueryContext(r.Context(), "SELECT DISTINCT source FROM events ORDER BY source;")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	items, err := scanStrings(rows)
-	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

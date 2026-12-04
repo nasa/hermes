@@ -28,7 +28,6 @@
         "flight-software"
     ],
     "activationEvents": [
-        "onFileSystem:hermes",
         "onStartupFinished"
     ],
     "main": "./out/extension.js",
@@ -49,14 +48,19 @@
         ],
         "commands": [
             {
-                "command": "hermes.downlink.clear",
-                "title": "Clear Downlink Listing",
-                "icon": "$(clear-all)"
+                "command": "hermes.downlink.request",
+                "title": "Request Downlink",
+                "icon": "$(cloud-download)"
             },
             {
-                "command": "hermes.downlink.open",
-                "title": "Open File",
-                "icon": "$(go-to-file)"
+                "command": "hermes.downlink.refresh",
+                "title": "Refresh",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "hermes.downlink.save",
+                "title": "Save As...",
+                "icon": "$(save-as)"
             },
             {
                 "command": "hermes.uplink.add",
@@ -84,11 +88,6 @@
                 "icon": "$(trash)"
             },
             {
-                "command": "hermes.uplink.cancel",
-                "title": "Cancel File Uplink",
-                "icon": "$(debug-stop)"
-            },
-            {
                 "command": "hermes.uplink.clear",
                 "title": "Clear Uplink Listing",
                 "icon": "$(clear-all)"
@@ -99,40 +98,21 @@
                 "icon": "$(check-all)"
             },
             {
-                "command": "hermes.host.changeMode",
-                "title": "Hermes: Change Backend Mode",
-                "category": "Hermes"
+                "command": "hermes.notebook.setCellTargets",
+                "title": "Set Target for All Cells",
+                "category": "Hermes",
+                "icon": "$(vm)"
             },
             {
-                "command": "hermes.host.changeRemote",
-                "title": "Hermes: Change Remote Selection",
+                "command": "hermes.host.changeMode",
+                "title": "Change Backend Mode",
                 "category": "Hermes"
             },
             {
                 "command": "hermes.host.reconnect",
-                "title": "Hermes: Reconnect to Backend",
+                "title": "Reconnect to Backend",
                 "category": "Hermes",
                 "icon": "$(refresh)"
-            },
-            {
-                "command": "hermes.connections.array.removeItem",
-                "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasRemove",
-                "title": "Delete"
-            },
-            {
-                "command": "hermes.connections.array.copyItem",
-                "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasCopy",
-                "title": "Duplicate"
-            },
-            {
-                "command": "hermes.connections.array.moveUp",
-                "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasMoveUp",
-                "title": "Move up"
-            },
-            {
-                "command": "hermes.connections.array.moveDown",
-                "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasMoveDown",
-                "title": "Move down"
             }
         ],
         "viewsContainers": {
@@ -198,13 +178,14 @@
                 }
             ]
         },
+        "viewsWelcome": [
+            {
+                "view": "hermes.downlink",
+                "contents": "Files the flight software downlinks are listed here while Hermes is in YAMCS mode."
+            }
+        ],
         "menus": {
             "view/title": [
-                {
-                    "command": "hermes.downlink.clear",
-                    "when": "view == hermes.downlink",
-                    "group": "navigation@1"
-                },
                 {
                     "command": "hermes.uplink.clear",
                     "when": "view == hermes.uplink",
@@ -214,6 +195,23 @@
                     "command": "hermes.uplink.add",
                     "when": "view == hermes.uplink",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "hermes.downlink.request",
+                    "when": "view == hermes.downlink",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "hermes.downlink.refresh",
+                    "when": "view == hermes.downlink",
+                    "group": "navigation@2"
+                }
+            ],
+            "notebook/toolbar": [
+                {
+                    "command": "hermes.notebook.setCellTargets",
+                    "when": "notebookType == hermes.notebook || notebookType == fprime-notebook",
+                    "group": "navigation"
                 }
             ],
             "notebook/cell/title": [
@@ -223,30 +221,7 @@
                     "group": "inline/cell@0"
                 }
             ],
-            "webview/context": [
-                {
-                    "command": "hermes.connections.array.copyItem",
-                    "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasCopy"
-                },
-                {
-                    "command": "hermes.connections.array.moveUp",
-                    "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasMoveUp"
-                },
-                {
-                    "command": "hermes.connections.array.moveDown",
-                    "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasMoveDown"
-                },
-                {
-                    "command": "hermes.connections.array.removeItem",
-                    "when": "webviewId == 'hermes.connections' && webviewSection == 'arrayItem' && hasRemove"
-                }
-            ],
             "view/item/context": [
-                {
-                    "command": "hermes.downlink.open",
-                    "when": "view == hermes.downlink && viewItem == hermes.downlink.file",
-                    "group": "inline"
-                },
                 {
                     "command": "hermes.uplink.targetEdit",
                     "when": "view == hermes.uplink && viewItem == hermes.uplink.target",
@@ -258,11 +233,6 @@
                     "group": "inline"
                 },
                 {
-                    "command": "hermes.uplink.cancel",
-                    "when": "view == hermes.uplink && viewItem == hermes.uplink.active",
-                    "group": "inline"
-                },
-                {
                     "command": "hermes.uplink.start",
                     "when": "view == hermes.uplink && viewItem == hermes.uplink.pending",
                     "group": "inline"
@@ -271,6 +241,41 @@
                     "command": "hermes.uplink.delete",
                     "when": "view == hermes.uplink && viewItem == hermes.uplink.pending",
                     "group": "inline"
+                },
+                {
+                    "command": "hermes.downlink.save",
+                    "when": "view == hermes.downlink && viewItem == hermes.downlink.file",
+                    "group": "inline"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "hermes.downlink.refresh",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.downlink.save",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.uplink.start",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.uplink.targetEdit",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.uplink.destinationEdit",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.uplink.delete",
+                    "when": "false"
+                },
+                {
+                    "command": "hermes.testbed.signoff",
+                    "when": "false"
                 }
             ]
         },
@@ -278,84 +283,25 @@
             {
                 "title": "Host (Backend)",
                 "properties": {
-                    "hermes.host.remotes": {
+                    "hermes.host.yamcs": {
                         "type": "object",
-                        "description": "Set of configured remote Hermes services to connect to",
-                        "additionalProperties": {
-                            "type": "object",
-                            "properties": {
-                                "label": {
-                                    "type": "string",
-                                    "description": "Human readable label of this remote connection. Leave blank to use the URL instead",
-                                    "default": ""
-                                },
-                                "url": {
-                                    "type": "string",
-                                    "description": "Host URL. Use 'https://' address to enable encryption and authentication",
-                                    "default": "http://localhost:6880"
-                                },
-                                "authenticationMethod": {
-                                    "type": "string",
-                                    "markdownDescription": "Authentication method to use when connecting to the server.\n\nA non-'none' authentication method also requires an 'https' (encryption enabled) host address.",
-                                    "default": "none",
-                                    "enum": [
-                                        "none",
-                                        "userpass",
-                                        "token"
-                                    ],
-                                    "enumItemLabels": [
-                                        "No Authentication",
-                                        "Username/Password",
-                                        "Authentication Token"
-                                    ],
-                                    "enumDescriptions": [
-                                        "Credential-less connection",
-                                        "Username/Password usually connected to LDAP login",
-                                        "Token based authentication. Request a token from your Hermes administrator"
-                                    ]
-                                },
-                                "skipTLSVerify": {
-                                    "type": "boolean",
-                                    "description": "Skip SSL/TLS certificate validation from the server. This is useful when the client is not set up with the proper certificates to allow connecting to internal websites",
-                                    "default": false
-                                },
-                                "color": {
-                                    "type": "string",
-                                    "description": "Color override (in the form #AABBCC hex) to display on the VSCode status bar when connected to this remote. Leave blank to not apply a color.",
-                                    "default": ""
-                                }
-                            }
-                        }
-                    },
-                    "hermes.host.binary": {
-                        "description": "Path to a Hermes backend binary to run for 'local' host mode. Leave blank to use bundled backend binary.",
-                        "type": "string"
-                    },
-                    "hermes.host.bind": {
-                        "description": "Bind type and port/sock to open in 'local' host mode.",
-                        "type": "object",
-                        "required": [
-                            "bindType"
-                        ],
+                        "description": "Defaults for YAMCS mode, which connects through the yamcs-grpc plugin. Address prefills its prompt.",
                         "properties": {
-                            "bindType": {
+                            "address": {
                                 "type": "string",
-                                "enum": ["unix", "tcp"]
+                                "description": "host:port of the yamcs-grpc plugin",
+                                "default": "localhost:8091"
                             },
-                            "bind": {
+                            "processor": {
                                 "type": "string",
-                                "description": "A sock for unix and address for TCP. Defaults to hermes-transport-XXXXXX.sock and localhost:6880 respectively."
+                                "description": "YAMCS processor to subscribe on and send commands to, usually realtime",
+                                "default": "realtime"
+                            },
+                            "includeTopLevel": {
+                                "type": "boolean",
+                                "description": "Also include parameters directly in a top-level space system, where fprime-yamcs puts its packet header fields",
+                                "default": false
                             }
-                        }
-                    },
-                    "hermes.host.args": {
-                        "description": "Command line arguments to be supplied to the backend in 'local' host mode, such as '--export-telemetry'.",
-                        "type": "array",
-                        "items": {
-                            "type": "string",
-                            "examples": [
-                                "--export-telemetry"
-                            ]
                         }
                     }
                 }
@@ -379,9 +325,9 @@
                         "default": "OPERATOR NAME"
                     },
                     "hermes.notebook.evr.timeFormat": {
-                        "description": "Time format of the EVR sclk in notebook outputs. Use raw SCLK if FSW SCLK does not correspond to seconds since Epoch",
+                        "description": "Time format of events in notebook outputs. In YAMCS mode only F Prime events have an SCLK, so other events show no time under SCLK.",
                         "type": "string",
-                        "default": "sclk",
+                        "default": "utc",
                         "enum": [
                             "utc",
                             "local",
@@ -394,70 +340,39 @@
                         ]
                     },
                     "hermes.notebook.evrDiagnostic": {
-                        "markdownDescription": "Show `DIAGNOSTIC` EVRs in testbed procedures",
+                        "markdownDescription": "Show `DIAGNOSTIC` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrCommand": {
-                        "markdownDescription": "Show `COMMAND` EVRs in testbed procedures",
+                        "markdownDescription": "Show `COMMAND` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrActivityLow": {
-                        "markdownDescription": "Show `ACTIVITY_LO` EVRs in testbed procedures",
+                        "markdownDescription": "Show `ACTIVITY_LO` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrActivityHigh": {
-                        "markdownDescription": "Show `ACTIVITY_HI` EVRs in testbed procedures",
+                        "markdownDescription": "Show `ACTIVITY_HI` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrWarningLow": {
-                        "markdownDescription": "Show `WARNING_LO` EVRs in testbed procedures",
+                        "markdownDescription": "Show `WARNING_LO` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrWarningHigh": {
-                        "markdownDescription": "Show `WARNING_HI` EVRs in testbed procedures",
+                        "markdownDescription": "Show `WARNING_HI` events in notebook outputs",
                         "type": "boolean",
                         "default": true
                     },
                     "hermes.notebook.evrFatal": {
-                        "markdownDescription": "Show `FATAL` EVRs in testbed procedures",
+                        "markdownDescription": "Show `FATAL` events in notebook outputs",
                         "type": "boolean",
                         "default": true
-                    }
-                }
-            },
-            {
-                "title": "Dictionaries",
-                "properties": {
-                    "hermes.dictionaries": {
-                        "type": "array",
-                        "markdownDescription": "Additional dictionaries to load (beyond auto-discovered dictionaries in `build-artifacts/`). Each dictionary must specify a loader and file path.",
-                        "default": [],
-                        "items": {
-                            "type": "object",
-                            "required": [
-                                "loader",
-                                "file"
-                            ],
-                            "properties": {
-                                "loader": {
-                                    "type": "string",
-                                    "description": "Dictionary loader ID (e.g., 'fprime.json', 'fprime.xml')"
-                                },
-                                "file": {
-                                    "type": "string",
-                                    "description": "Path to the dictionary file"
-                                },
-                                "id": {
-                                    "type": "string",
-                                    "description": "Optional: Explicit dictionary ID (defaults to filename)"
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -466,8 +381,22 @@
             {
                 "id": "uplink",
                 "configuration": "./syntax/uplink.language.json"
+            },
+            {
+                "id": "yamcs",
+                "aliases": [
+                    "YAMCS"
+                ],
+                "configuration": "./syntax/yamcs.language.json"
             }
         ],
+        "configurationDefaults": {
+            "[yamcs]": {
+                "editor.quickSuggestions": {
+                    "other": "on"
+                }
+            }
+        },
         "grammars": [
             {
                 "language": "uplink",
@@ -500,65 +429,15 @@
                 ],
                 "requiresMessaging": "optional"
             }
-        ],
-        "taskDefinitions": [
-            {
-                "type": "hermes-local",
-                "required": [
-                    "bindType",
-                    "bind"
-                ],
-                "properties": {
-                    "label": {
-                        "type": "string",
-                        "description": "Human readable label of the task"
-                    },
-                    "bindType": {
-                        "type": "string",
-                        "default": "unix",
-                        "description": "Type of bind address to bind backend gRPC endpoint to",
-                        "enum": [
-                            "unix",
-                            "tcp"
-                        ]
-                    },
-                    "bind": {
-                        "type": "string",
-                        "description": "Address or path to bind backend gRPC server to"
-                    },
-                    "configFile": {
-                        "type": "string",
-                        "description": "",
-                        "default": ""
-                    },
-                    "workingDir": {
-                        "type": "string",
-                        "description": "Path to a directory for storing persistant profiles and dictionaries as well as file downlinks",
-                        "default": "${workspaceDir}/.hermes"
-                    }
-                }
-            }
         ]
     },
     "scripts": {
-        "vscode:prepublish": "yarn clean && yarn compile && yarn backend",
+        "vscode:prepublish": "yarn clean && yarn compile",
         "clean": "rm -rf ./out",
         "compile": "cd ../../../ && node build src/extensions/core",
-        "package": "vsce package --yarn",
-        "backend": "cp ../../../out/backend out/backend || cp ../../../out/backend.exe out/backend.exe",
-        "backend:linux-x64": "cd ../../../ && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend",
-        "backend:linux-arm64": "cd ../../../ && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend",
-        "backend:darwin-x64": "cd ../../../ && GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend",
-        "backend:darwin-arm64": "cd ../../../ && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend",
-        "backend:win32-x64": "cd ../../../ && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend.exe",
-        "backend:win32-arm64": "cd ../../../ && GOOS=windows GOARCH=arm64 CGO_ENABLED=0 GO_FLAGS='-trimpath -ldflags=\"-s -w\"' make out/backend && cp out/backend src/extensions/core/out/backend.exe",
-        "package:platform": "yarn clean && yarn compile && yarn backend:${VSCODE_TARGET} && vsce package --yarn --target ${VSCODE_TARGET}"
+        "package": "vsce package --yarn"
     },
     "devDependencies": {
-        "@commander-js/extra-typings": "^13.1.0",
-        "@rjsf/core": "5.18.6",
-        "@rjsf/utils": "5.18.6",
-        "@rjsf/validator-ajv8": "5.18.6",
         "@tanstack/react-virtual": "^3.14.10",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
@@ -568,7 +447,6 @@
         "@vscode/codicons": "^0.0.45",
         "@vscode/webview-ui-toolkit": "^1.4.0",
         "ajv": "^8.12.0",
-        "commander": "^13.1.0",
         "moment": "^2.29.4",
         "path-browserify": "^1.0.1",
         "prop-types": "^15.8.1",

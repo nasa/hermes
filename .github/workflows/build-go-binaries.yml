@@ -16,6 +16,22 @@ jobs:
   test:
     name: Run Go Tests
     runs-on: ubuntu-latest
+    services:
+      timescaledb:
+        # Docker Hub limits anonymous pulls, which GitHub's shared runners often
+        # hit, so we pull the same image through Google's Docker Hub mirror.
+        image: mirror.gcr.io/timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_PASSWORD: password
+        ports:
+          - 5432:5432
+        # The image runs its init scripts on a temporary Postgres that listens
+        # only on the Unix socket, then restarts it. A plain pg_isready checks
+        # the socket and can pass before that restart, so we check over TCP,
+        # which only answers once the real server is up.
+        options: >-
+          --health-cmd "pg_isready -h localhost -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -27,7 +43,10 @@ jobs:
           cache: true
 
       - name: Run tests
-        run: go test ./pkg/...
+        # The recorder's database tests skip without this.
+        env:
+          HERMES_TEST_TIMESCALE_DSN: postgres://postgres:password@localhost:5432/postgres?sslmode=disable
+        run: go test ./internal/... ./cmd/yamcs-recorder/...
 
   build:
     name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -55,12 +74,6 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: 'yarn'
-
       - name: Get version
         id: version
         run: |
@@ -76,9 +89,6 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
           echo "Building version: $VERSION (pre-release: $IS_PRERELEASE)"
-
-      - name: Install dependencies
-        run: yarn install --frozen-lockfile
 
       - name: Build binaries
         env:

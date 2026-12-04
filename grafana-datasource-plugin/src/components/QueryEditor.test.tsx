@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryEditor } from './QueryEditor';
 import { DataSource } from '../datasource';
-import { ChannelRef, DEFAULT_QUERY, MyDataSourceOptions, MyQuery, withDefaults } from '../types';
+import { ParameterRef, DEFAULT_QUERY, MyDataSourceOptions, MyQuery, withDefaults } from '../types';
 import { QueryEditorProps } from '@grafana/data';
 
 jest.mock('@grafana/runtime', () => ({
@@ -13,6 +13,9 @@ jest.mock('@grafana/runtime', () => ({
     containsTemplate: () => false,
   }),
 }));
+
+// The SQL editor's CodeEditor loads Monaco, which isn't installed for tests, so we render a stand-in.
+jest.mock('./SqlEditor', () => ({ SqlEditor: () => 'SQL editor' }));
 
 beforeAll(() => {
   global.IntersectionObserver = class IntersectionObserver {
@@ -27,29 +30,37 @@ beforeAll(() => {
   })) as any;
 });
 
-function ch(component: string, name: string): ChannelRef {
-  return { component, name };
+function param(spaceSystem: string, name: string): ParameterRef {
+  return { spaceSystem, name };
 }
 
 function mockDatasource(overrides?: Partial<DataSource>): DataSource {
   return {
-    getChannels: jest.fn().mockResolvedValue([ch('CDH', 'Temperature'), ch('Sensors', 'Voltage')]),
-    getSources: jest.fn().mockResolvedValue(['fsw-1', 'fsw-2']),
-    getKeys: jest.fn().mockResolvedValue([
-      { component: 'CDH', channel: 'Temperature', key: 'value' },
-      { component: 'CDH', channel: 'Temperature', key: 'value.x' },
-      { component: 'CDH', channel: 'Temperature', key: 'value.y' },
+    getParameters: jest.fn().mockResolvedValue([param('CDH', 'Temperature'), param('Sensors', 'Voltage')]),
+    getInstances: jest.fn().mockResolvedValue(['fsw-1', 'fsw-2']),
+    getMembers: jest.fn().mockResolvedValue([
+      { spaceSystem: 'CDH', parameter: 'Temperature', member: '.x' },
+      { spaceSystem: 'CDH', parameter: 'Temperature', member: '.y' },
     ]),
-    getEventSources: jest.fn().mockResolvedValue(['fsw-1', 'fsw-2']),
     ...overrides,
   } as unknown as DataSource;
 }
+
+// A query saved before the query fields took their YAMCS names.
+const OLD_SAVED_QUERY = {
+  refId: 'A',
+  queryType: 'telemetry',
+  channels: [{ component: 'CDH', name: 'Temperature' }],
+  sources: ['fsw-1'],
+  keys: [{ component: 'CDH', channel: 'Temperature', key: '' }],
+  aggregation: 'avg',
+} as unknown as MyQuery;
 
 function buildProps(
   overrides?: Partial<QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>>
 ): QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions> {
   return {
-    query: { refId: 'A', queryType: 'telemetry', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
+    query: { refId: 'A', queryType: 'telemetry', parameters: [], instances: [], members: [], aggregation: 'avg' } as MyQuery,
     onChange: jest.fn(),
     onRunQuery: jest.fn(),
     datasource: mockDatasource(),
@@ -58,109 +69,105 @@ function buildProps(
 }
 
 describe('QueryEditor — Telemetry', () => {
-  it('renders query type toggle and telemetry dropdowns', async () => {
+  it('renders telemetry dropdowns', async () => {
     await act(async () => { render(<QueryEditor {...buildProps()} />); });
 
-    expect(screen.getByRole('radio', { name: /Telemetry/ })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /Events/ })).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: /Component/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: /Channel/ })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: /Source/ })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Parameter/ })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Instance/ })).toBeInTheDocument();
   });
 
-  it('shows Key dropdown for compound channels', async () => {
+  it('shows Member dropdown for compound parameters', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([
-      { component: 'CDH', channel: 'Temperature', key: 'value' },
-      { component: 'CDH', channel: 'Temperature', key: 'value.x' },
-      { component: 'CDH', channel: 'Temperature', key: 'value.y' },
+      getMembers: jest.fn().mockResolvedValue([
+      { spaceSystem: 'CDH', parameter: 'Temperature', member: '.x' },
+      { spaceSystem: 'CDH', parameter: 'Temperature', member: '.y' },
     ]),
     });
     render(
       <QueryEditor
         {...buildProps({
           datasource: ds,
-          query: { refId: 'A', queryType: 'telemetry', channels: [ch('CDH', 'Temperature')], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
+          query: { refId: 'A', queryType: 'telemetry', parameters: [param('CDH', 'Temperature')], instances: [], members: [], aggregation: 'avg' } as MyQuery,
         })}
       />
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('combobox', { name: /CDH\.Temperature/ })).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /CDH\/Temperature/ })).toBeInTheDocument();
     });
   });
 
-  it('hides Key dropdown for scalar channels', async () => {
+  it('hides Member dropdown for scalar parameters', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([{ component: 'CDH', channel: 'Temperature', key: 'value' }]),
+      getMembers: jest.fn().mockResolvedValue([{ spaceSystem: 'CDH', parameter: 'Temperature', member: '' }]),
     });
     render(
       <QueryEditor
         {...buildProps({
           datasource: ds,
-          query: { refId: 'A', queryType: 'telemetry', channels: [ch('CDH', 'Temperature')], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
+          query: { refId: 'A', queryType: 'telemetry', parameters: [param('CDH', 'Temperature')], instances: [], members: [], aggregation: 'avg' } as MyQuery,
         })}
       />
     );
 
     await waitFor(() => {
-      expect(ds.getKeys).toHaveBeenCalled();
+      expect(ds.getMembers).toHaveBeenCalled();
     });
 
-    expect(screen.queryByRole('combobox', { name: /CDH\.Temperature/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /CDH\/Temperature/ })).not.toBeInTheDocument();
   });
 
-  it('loads source options on mount', async () => {
+  it('loads instance options on mount', async () => {
     const ds = mockDatasource();
     render(<QueryEditor {...buildProps({ datasource: ds })} />);
 
     await waitFor(() => {
-      expect(ds.getSources).toHaveBeenCalledTimes(1);
+      expect(ds.getInstances).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('loads all channels on mount', async () => {
+  it('loads all parameters on mount', async () => {
     const ds = mockDatasource();
     render(<QueryEditor {...buildProps({ datasource: ds })} />);
 
     await waitFor(() => {
-      expect(ds.getChannels).toHaveBeenCalledTimes(1);
+      expect(ds.getParameters).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('loads keys when channels are set', async () => {
+  it('loads members when parameters are set', async () => {
     const ds = mockDatasource();
     render(
       <QueryEditor
         {...buildProps({
           datasource: ds,
-          query: { refId: 'A', queryType: 'telemetry', channels: [ch('CDH', 'Temperature')], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
+          query: { refId: 'A', queryType: 'telemetry', parameters: [param('CDH', 'Temperature')], instances: [], members: [], aggregation: 'avg' } as MyQuery,
         })}
       />
     );
 
     await waitFor(() => {
-      expect(ds.getKeys).toHaveBeenCalledWith([ch('CDH', 'Temperature')]);
+      expect(ds.getMembers).toHaveBeenCalledWith([param('CDH', 'Temperature')]);
     });
   });
 
-  it('does not load keys when channel is not set', async () => {
+  it('does not load members when parameter is not set', async () => {
     const ds = mockDatasource();
     render(<QueryEditor {...buildProps({ datasource: ds })} />);
 
     await waitFor(() => {
-      expect(ds.getChannels).toHaveBeenCalled();
+      expect(ds.getParameters).toHaveBeenCalled();
     });
 
-    expect(ds.getKeys).not.toHaveBeenCalled();
+    expect(ds.getMembers).not.toHaveBeenCalled();
   });
 
   it('displays existing telemetry query values', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([
-      { component: 'CDH', channel: 'Attitude', key: 'value' },
-      { component: 'CDH', channel: 'Attitude', key: 'value.x' },
-      { component: 'CDH', channel: 'Attitude', key: 'value.y' },
+      getMembers: jest.fn().mockResolvedValue([
+      { spaceSystem: 'CDH', parameter: 'Attitude', member: '.x' },
+      { spaceSystem: 'CDH', parameter: 'Attitude', member: '.y' },
     ]),
     });
     await act(async () => {
@@ -171,9 +178,9 @@ describe('QueryEditor — Telemetry', () => {
             query: {
               refId: 'A',
               queryType: 'telemetry',
-              channels: [ch('CDH', 'Attitude')],
-              sources: ['fsw-1'],
-              keys: [{ component: 'CDH', channel: 'Attitude', key: 'value.x' }],
+              parameters: [param('CDH', 'Attitude')],
+              instances: ['fsw-1'],
+              members: [{ spaceSystem: 'CDH', parameter: 'Attitude', member: '.x' }],
               aggregation: 'avg',
             } as MyQuery,
           })}
@@ -183,18 +190,18 @@ describe('QueryEditor — Telemetry', () => {
     expect(screen.getByText('fsw-1')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByRole('combobox', { name: /CDH\.Attitude/ })).toBeInTheDocument();
-      expect(screen.getByText('value.x')).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /CDH\/Attitude/ })).toBeInTheDocument();
+      expect(screen.getByText('.x')).toBeInTheDocument();
     });
   });
 
-  it('renders per-channel key dropdowns for two compound channels', async () => {
+  it('renders per-parameter member dropdowns for two compound parameters', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([
-        { component: 'CDH', channel: 'Attitude', key: 'value' },
-        { component: 'CDH', channel: 'Attitude', key: 'value.x' },
-        { component: 'Sensors', channel: 'IMU', key: 'value' },
-        { component: 'Sensors', channel: 'IMU', key: 'value.roll' },
+      getMembers: jest.fn().mockResolvedValue([
+        { spaceSystem: 'CDH', parameter: 'Attitude', member: '.x' },
+        { spaceSystem: 'CDH', parameter: 'Attitude', member: '.y' },
+        { spaceSystem: 'Sensors', parameter: 'IMU', member: '.pitch' },
+        { spaceSystem: 'Sensors', parameter: 'IMU', member: '.roll' },
       ]),
     });
     render(
@@ -204,9 +211,9 @@ describe('QueryEditor — Telemetry', () => {
           query: {
             refId: 'A',
             queryType: 'telemetry',
-            channels: [ch('CDH', 'Attitude'), ch('Sensors', 'IMU')],
-            sources: [],
-            keys: [],
+            parameters: [param('CDH', 'Attitude'), param('Sensors', 'IMU')],
+            instances: [],
+            members: [],
             aggregation: 'avg',
           } as MyQuery,
         })}
@@ -214,17 +221,17 @@ describe('QueryEditor — Telemetry', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('combobox', { name: /CDH\.Attitude/ })).toBeInTheDocument();
-      expect(screen.getByRole('combobox', { name: /Sensors\.IMU/ })).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /CDH\/Attitude/ })).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /Sensors\/IMU/ })).toBeInTheDocument();
     });
   });
 
-  it('shows key dropdown only for compound channel when mixed with scalar', async () => {
+  it('shows member dropdown only for compound parameter when mixed with scalar', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([
-        { component: 'CDH', channel: 'Attitude', key: 'value' },
-        { component: 'CDH', channel: 'Attitude', key: 'value.x' },
-        { component: 'CDH', channel: 'Temperature', key: 'value' },
+      getMembers: jest.fn().mockResolvedValue([
+        { spaceSystem: 'CDH', parameter: 'Attitude', member: '.x' },
+        { spaceSystem: 'CDH', parameter: 'Attitude', member: '.y' },
+        { spaceSystem: 'CDH', parameter: 'Temperature', member: '' },
       ]),
     });
     render(
@@ -234,9 +241,9 @@ describe('QueryEditor — Telemetry', () => {
           query: {
             refId: 'A',
             queryType: 'telemetry',
-            channels: [ch('CDH', 'Attitude'), ch('CDH', 'Temperature')],
-            sources: [],
-            keys: [],
+            parameters: [param('CDH', 'Attitude'), param('CDH', 'Temperature')],
+            instances: [],
+            members: [],
             aggregation: 'avg',
           } as MyQuery,
         })}
@@ -244,150 +251,62 @@ describe('QueryEditor — Telemetry', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('combobox', { name: /CDH\.Attitude/ })).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /CDH\/Attitude/ })).toBeInTheDocument();
     });
-    expect(screen.queryByRole('combobox', { name: /CDH\.Temperature/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /CDH\/Temperature/ })).not.toBeInTheDocument();
   });
 
   it('handles resource fetch errors gracefully', async () => {
     const ds = mockDatasource({
-      getChannels: jest.fn().mockRejectedValue(new Error('Network error')),
-      getSources: jest.fn().mockRejectedValue(new Error('Network error')),
+      getParameters: jest.fn().mockRejectedValue(new Error('Network error')),
+      getInstances: jest.fn().mockRejectedValue(new Error('Network error')),
     });
     render(<QueryEditor {...buildProps({ datasource: ds })} />);
 
     await waitFor(() => {
-      expect(ds.getChannels).toHaveBeenCalled();
+      expect(ds.getParameters).toHaveBeenCalled();
     });
 
-    expect(screen.getByRole('combobox', { name: /Channel/ })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Parameter/ })).toBeInTheDocument();
   });
 
-  it('does not load event resources when in telemetry mode', async () => {
+  it('opens a query saved before the YAMCS names with nothing picked', async () => {
     const ds = mockDatasource();
-    render(<QueryEditor {...buildProps({ datasource: ds })} />);
-
-    await waitFor(() => {
-      expect(ds.getChannels).toHaveBeenCalled();
+    await act(async () => {
+      render(<QueryEditor {...buildProps({ datasource: ds, query: OLD_SAVED_QUERY })} />);
     });
 
-    expect(ds.getEventSources).not.toHaveBeenCalled();
+    expect(screen.getByRole('combobox', { name: /Parameter/ })).toBeInTheDocument();
+    expect(screen.queryByText('CDH/Temperature')).not.toBeInTheDocument();
+    expect(screen.queryByText('fsw-1')).not.toBeInTheDocument();
+    expect(ds.getMembers).not.toHaveBeenCalled();
   });
 });
 
-describe('QueryEditor — Events', () => {
-  it('renders only source dropdown when queryType is events', async () => {
-    await act(async () => {
-      render(
-        <QueryEditor
-          {...buildProps({
-            query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-          })}
-        />
-      );
-    });
+describe('QueryEditor — Code mode', () => {
+  it('opens in Code mode when the query has SQL', async () => {
+    const query = { ...buildProps().query, rawSql: 'SELECT 1' };
+    await act(async () => { render(<QueryEditor {...buildProps({ query })} />); });
 
-    expect(screen.getByRole('combobox', { name: /Source/ })).toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: /Event name/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: /Severity/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Code' })).toBeChecked();
   });
 
-  it('hides telemetry fields when queryType is events', async () => {
-    await act(async () => {
-      render(
-        <QueryEditor
-          {...buildProps({
-            query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-          })}
-        />
-      );
-    });
+  it('fills Code mode with SQL that follows the time picker', async () => {
+    const onChange = jest.fn();
+    const query = { ...buildProps().query, parameters: [param('CDH', 'Temperature')] };
+    await act(async () => { render(<QueryEditor {...buildProps({ query, onChange })} />); });
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Code' })); });
 
-    expect(screen.queryByRole('combobox', { name: /Channel/ })).not.toBeInTheDocument();
-  });
-
-  it('loads event sources on mount', async () => {
-    const ds = mockDatasource();
-    render(
-      <QueryEditor
-        {...buildProps({
-          datasource: ds,
-          query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-        })}
-      />
-    );
-
-    await waitFor(() => {
-      expect(ds.getEventSources).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('does not load telemetry resources when in events mode', async () => {
-    const ds = mockDatasource();
-    render(
-      <QueryEditor
-        {...buildProps({
-          datasource: ds,
-          query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-        })}
-      />
-    );
-
-    await waitFor(() => {
-      expect(ds.getEventSources).toHaveBeenCalled();
-    });
-
-    expect(ds.getChannels).not.toHaveBeenCalled();
-    expect(ds.getSources).not.toHaveBeenCalled();
-    expect(ds.getKeys).not.toHaveBeenCalled();
-  });
-
-  it('displays existing event source value', async () => {
-    await act(async () => {
-      render(
-        <QueryEditor
-          {...buildProps({
-            query: {
-              refId: 'A',
-              queryType: 'events',
-              channels: [],
-              sources: ['fsw-1'],
-              keys: [],
-              aggregation: 'avg',
-            } as MyQuery,
-          })}
-        />
-      );
-    });
-
-    expect(screen.getByText('fsw-1')).toBeInTheDocument();
-  });
-
-  it('handles event source fetch errors gracefully', async () => {
-    const ds = mockDatasource({
-      getEventSources: jest.fn().mockRejectedValue(new Error('Network error')),
-    });
-    render(
-      <QueryEditor
-        {...buildProps({
-          datasource: ds,
-          query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-        })}
-      />
-    );
-
-    await waitFor(() => {
-      expect(ds.getEventSources).toHaveBeenCalled();
-    });
-
-    expect(screen.getByRole('combobox', { name: /Source/ })).toBeInTheDocument();
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      rawSql: expect.stringContaining('$__timeFrom(v.generation_time) AND $__timeTo(v.generation_time)'),
+    }));
   });
 });
 
 describe('QueryEditor — Multi-select', () => {
-  it('renders multiple selected channels', async () => {
+  it('renders multiple selected parameters', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([{ component: 'CDH', channel: 'Temperature', key: 'value' }]),
+      getMembers: jest.fn().mockResolvedValue([{ spaceSystem: 'CDH', parameter: 'Temperature', member: '' }]),
     });
     render(
       <QueryEditor
@@ -396,9 +315,9 @@ describe('QueryEditor — Multi-select', () => {
           query: {
             refId: 'A',
             queryType: 'telemetry',
-            channels: [ch('CDH', 'Temperature'), ch('CDH', 'Voltage')],
-            sources: [],
-            keys: [],
+            parameters: [param('CDH', 'Temperature'), param('CDH', 'Voltage')],
+            instances: [],
+            members: [],
             aggregation: 'avg',
           } as MyQuery,
         })}
@@ -406,11 +325,11 @@ describe('QueryEditor — Multi-select', () => {
     );
 
     await waitFor(() => {
-      expect(ds.getKeys).toHaveBeenCalled();
+      expect(ds.getMembers).toHaveBeenCalled();
     });
   });
 
-  it('renders multiple selected sources', async () => {
+  it('renders multiple selected instances', async () => {
     const ds = mockDatasource();
     await act(async () => {
       render(
@@ -420,9 +339,9 @@ describe('QueryEditor — Multi-select', () => {
             query: {
               refId: 'A',
               queryType: 'telemetry',
-              channels: [ch('CDH', 'Temperature')],
-              sources: ['fsw-1', 'fsw-2'],
-              keys: [],
+              parameters: [param('CDH', 'Temperature')],
+              instances: ['fsw-1', 'fsw-2'],
+              members: [],
               aggregation: 'avg',
             } as MyQuery,
           })}
@@ -438,16 +357,16 @@ describe('QueryEditor — Multi-select', () => {
 describe('QueryEditor — Value transforms', () => {
   const scalarDs = () =>
     mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([{ component: 'CDH', channel: 'Temperature', key: 'value' }]),
+      getMembers: jest.fn().mockResolvedValue([{ spaceSystem: 'CDH', parameter: 'Temperature', member: '' }]),
     });
 
   const telemetryQuery = (overrides?: Partial<MyQuery>): MyQuery =>
     ({
       refId: 'A',
       queryType: 'telemetry',
-      channels: [ch('CDH', 'Temperature')],
-      sources: [],
-      keys: [],
+      parameters: [param('CDH', 'Temperature')],
+      instances: [],
+      members: [],
       aggregation: 'avg',
       ...overrides,
     }) as MyQuery;
@@ -461,35 +380,35 @@ describe('QueryEditor — Value transforms', () => {
     });
   }
 
-  it('renders one transform input for a scalar channel', async () => {
+  it('renders one transform input for a scalar parameter', async () => {
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query: telemetryQuery() })} />);
     await expandSection();
 
-    expect(screen.getByTestId('query-editor-transform-CDH.Temperature')).toBeInTheDocument();
+    expect(screen.getByTestId('query-editor-transform-CDH/Temperature')).toBeInTheDocument();
   });
 
-  it('renders one transform input per key for a compound channel', async () => {
+  it('renders one transform input per member for a compound parameter', async () => {
     const ds = mockDatasource({
-      getKeys: jest.fn().mockResolvedValue([
-        { component: 'CDH', channel: 'Temperature', key: 'value.x' },
-        { component: 'CDH', channel: 'Temperature', key: 'value.y' },
+      getMembers: jest.fn().mockResolvedValue([
+        { spaceSystem: 'CDH', parameter: 'Temperature', member: '.x' },
+        { spaceSystem: 'CDH', parameter: 'Temperature', member: '.y' },
       ]),
     });
     const query = telemetryQuery({
-      keys: [
-        { component: 'CDH', channel: 'Temperature', key: 'value.x' },
-        { component: 'CDH', channel: 'Temperature', key: 'value.y' },
+      members: [
+        { spaceSystem: 'CDH', parameter: 'Temperature', member: '.x' },
+        { spaceSystem: 'CDH', parameter: 'Temperature', member: '.y' },
       ],
     });
     render(<QueryEditor {...buildProps({ datasource: ds, query })} />);
     await expandSection();
 
-    expect(screen.getByTestId('query-editor-transform-CDH.Temperature.value.x')).toBeInTheDocument();
-    expect(screen.getByTestId('query-editor-transform-CDH.Temperature.value.y')).toBeInTheDocument();
-    expect(screen.queryByTestId('query-editor-transform-CDH.Temperature')).not.toBeInTheDocument();
+    expect(screen.getByTestId('query-editor-transform-CDH/Temperature.x')).toBeInTheDocument();
+    expect(screen.getByTestId('query-editor-transform-CDH/Temperature.y')).toBeInTheDocument();
+    expect(screen.queryByTestId('query-editor-transform-CDH/Temperature')).not.toBeInTheDocument();
   });
 
-  it('renders no transform section when no channel is selected', async () => {
+  it('renders no transform section when no parameter is selected', async () => {
     await act(async () => {
       render(<QueryEditor {...buildProps()} />);
     });
@@ -501,7 +420,7 @@ describe('QueryEditor — Value transforms', () => {
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query: telemetryQuery() })} />);
 
     const section = await screen.findByTestId('query-editor-transform-section');
-    const timeFieldToggle = screen.getByRole('radio', { name: /Receive Time/ });
+    const timeFieldToggle = screen.getByRole('radio', { name: /Acquisition Time/ });
 
     expect(
       timeFieldToggle.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -510,11 +429,11 @@ describe('QueryEditor — Value transforms', () => {
 
   it('starts expanded when the query already carries a transform', async () => {
     const query = telemetryQuery({
-      transforms: [{ component: 'CDH', channel: 'Temperature', expr: '2' }],
+      transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', expr: '2' }],
     });
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query })} />);
 
-    expect(await screen.findByTestId('query-editor-transform-CDH.Temperature')).toBeInTheDocument();
+    expect(await screen.findByTestId('query-editor-transform-CDH/Temperature')).toBeInTheDocument();
   });
 
   it('writes the raw input into query.transforms', async () => {
@@ -522,36 +441,36 @@ describe('QueryEditor — Value transforms', () => {
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query: telemetryQuery(), onChange })} />);
     await expandSection();
 
-    const input = screen.getByTestId('query-editor-transform-CDH.Temperature');
+    const input = screen.getByTestId('query-editor-transform-CDH/Temperature');
     await act(async () => {
       fireEvent.change(input, { target: { value: '2' } });
     });
 
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
-        transforms: [{ component: 'CDH', channel: 'Temperature', targetKey: undefined, expr: '2' }],
+        transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', member: undefined, expr: '2' }],
       })
     );
   });
 
   it('round-trips an expression back into the input', async () => {
     const query = telemetryQuery({
-      transforms: [{ component: 'CDH', channel: 'Temperature', expr: '$__value - 273.15' }],
+      transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', expr: '$__value - 273.15' }],
     });
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query })} />);
 
-    const input = await screen.findByTestId('query-editor-transform-CDH.Temperature');
+    const input = await screen.findByTestId('query-editor-transform-CDH/Temperature');
     expect(input).toHaveValue('$__value - 273.15');
   });
 
   it('removes the entry when the input is cleared', async () => {
     const onChange = jest.fn();
     const query = telemetryQuery({
-      transforms: [{ component: 'CDH', channel: 'Temperature', expr: '2' }],
+      transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', expr: '2' }],
     });
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query, onChange })} />);
 
-    const input = await screen.findByTestId('query-editor-transform-CDH.Temperature');
+    const input = await screen.findByTestId('query-editor-transform-CDH/Temperature');
     await act(async () => {
       fireEvent.change(input, { target: { value: '' } });
     });
@@ -562,11 +481,11 @@ describe('QueryEditor — Value transforms', () => {
   it('shows a validation message and does not run an invalid expression', async () => {
     const onRunQuery = jest.fn();
     const query = telemetryQuery({
-      transforms: [{ component: 'CDH', channel: 'Temperature', expr: 'twice' }],
+      transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', expr: 'twice' }],
     });
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query, onRunQuery })} />);
 
-    const input = await screen.findByTestId('query-editor-transform-CDH.Temperature');
+    const input = await screen.findByTestId('query-editor-transform-CDH/Temperature');
     expect(screen.getByText(/must reference \$__value/)).toBeInTheDocument();
 
     onRunQuery.mockClear();
@@ -579,11 +498,11 @@ describe('QueryEditor — Value transforms', () => {
   it('runs the query on blur when the expression is valid', async () => {
     const onRunQuery = jest.fn();
     const query = telemetryQuery({
-      transforms: [{ component: 'CDH', channel: 'Temperature', expr: '2' }],
+      transforms: [{ spaceSystem: 'CDH', parameter: 'Temperature', expr: '2' }],
     });
     render(<QueryEditor {...buildProps({ datasource: scalarDs(), query, onRunQuery })} />);
 
-    const input = await screen.findByTestId('query-editor-transform-CDH.Temperature');
+    const input = await screen.findByTestId('query-editor-transform-CDH/Temperature');
     onRunQuery.mockClear();
     await act(async () => {
       fireEvent.blur(input);
@@ -593,44 +512,51 @@ describe('QueryEditor — Value transforms', () => {
 });
 
 describe('withDefaults', () => {
-  it('fills in default timeField as ert (Receive Time)', () => {
-    const q = withDefaults({ refId: 'A', channels: [], sources: [], keys: [] } as unknown as MyQuery);
-    expect(q.timeField).toBe('ert');
+  it('fills in default timeField as generation_time (Generation Time)', () => {
+    const q = withDefaults({ refId: 'A', parameters: [], instances: [], members: [] } as unknown as MyQuery);
+    expect(q.timeField).toBe('generation_time');
   });
 
   it('fills in default queryType and aggregation', () => {
-    const q = withDefaults({ refId: 'A', channels: [], sources: [], keys: [] } as unknown as MyQuery);
+    const q = withDefaults({ refId: 'A', parameters: [], instances: [], members: [] } as unknown as MyQuery);
     expect(q.queryType).toBe('telemetry');
     expect(q.aggregation).toBe('avg');
   });
 
   it('preserves explicit values', () => {
-    const q = withDefaults({ refId: 'A', queryType: 'events', timeField: 'time', aggregation: 'max', channels: [], sources: [], keys: [] } as MyQuery);
-    expect(q.queryType).toBe('events');
-    expect(q.timeField).toBe('time');
+    const q = withDefaults({ refId: 'A', queryType: 'telemetry', timeField: 'acquisition_time', aggregation: 'max', parameters: [], instances: [], members: [] } as MyQuery);
+    expect(q.timeField).toBe('acquisition_time');
     expect(q.aggregation).toBe('max');
   });
 
-  it('DEFAULT_QUERY timeField matches UI default (ert)', () => {
-    expect(DEFAULT_QUERY.timeField).toBe('ert');
+  it('fills empty lists for a query saved before the YAMCS names', () => {
+    const q = withDefaults(OLD_SAVED_QUERY);
+    expect(q.parameters).toEqual([]);
+    expect(q.instances).toEqual([]);
+    expect(q.members).toEqual([]);
+    expect(q.transforms).toEqual([]);
+  });
+
+  it('DEFAULT_QUERY timeField matches UI default (generation_time)', () => {
+    expect(DEFAULT_QUERY.timeField).toBe('generation_time');
   });
 });
 
 describe('QueryEditor — Time field toggle', () => {
-  it('renders Receive Time/On-board Time radio buttons for telemetry', async () => {
+  it('renders Generation Time/Acquisition Time radio buttons for telemetry', async () => {
     await act(async () => { render(<QueryEditor {...buildProps()} />); });
 
-    expect(screen.getByRole('radio', { name: /Receive Time/ })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /On-board Time/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Generation Time/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Acquisition Time/ })).toBeInTheDocument();
   });
 
-  it('defaults to Receive Time when timeField is not set', async () => {
+  it('defaults to Generation Time when timeField is not set', async () => {
     await act(async () => { render(<QueryEditor {...buildProps()} />); });
 
-    expect(screen.getByRole('radio', { name: /Receive Time/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Generation Time/ })).toBeChecked();
   });
 
-  it('selects Receive Time when timeField is ert', async () => {
+  it('selects Acquisition Time when timeField is acquisition_time', async () => {
     await act(async () => {
       render(
         <QueryEditor
@@ -638,10 +564,10 @@ describe('QueryEditor — Time field toggle', () => {
             query: {
               refId: 'A',
               queryType: 'telemetry',
-              channels: [],
-              sources: [],
-              keys: [],
-              timeField: 'ert',
+              parameters: [],
+              instances: [],
+              members: [],
+              timeField: 'acquisition_time',
               aggregation: 'avg',
             } as MyQuery,
           })}
@@ -649,21 +575,6 @@ describe('QueryEditor — Time field toggle', () => {
       );
     });
 
-    expect(screen.getByRole('radio', { name: /Receive Time/ })).toBeChecked();
-  });
-
-  it('renders Receive Time/On-board Time radio buttons for events', async () => {
-    await act(async () => {
-      render(
-        <QueryEditor
-          {...buildProps({
-            query: { refId: 'A', queryType: 'events', channels: [], sources: [], keys: [], aggregation: 'avg' } as MyQuery,
-          })}
-        />
-      );
-    });
-
-    expect(screen.getByRole('radio', { name: /Receive Time/ })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /On-board Time/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Acquisition Time/ })).toBeChecked();
   });
 });

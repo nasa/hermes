@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 
 import * as Seq from '@gov.nasa.jpl.hermes/sequence';
-import { Def } from '@gov.nasa.jpl.hermes/types';
+import { Def, Dictionary } from '@gov.nasa.jpl.hermes/types';
 import {
     Language,
     DictionaryLanguageItem
@@ -218,11 +218,16 @@ export class FPrimeExtension extends Language.SequenceLanguage<FPrimeCommandExpr
         return psuedoToken.completionItems();
     }
 
-    protected parse(document: vscode.TextDocument, nextExpr: Seq.NextTokenExpression) {
+    // We build an F Prime dictionary from each instance's dictionary, and give it that dictionary's id plus :fprime
+    protected targetDictionaryId(target: string): string | undefined {
+        return `${target}:fprime`;
+    }
+
+    protected parse(document: vscode.TextDocument, dictionary: Dictionary | undefined, nextExpr: Seq.NextTokenExpression) {
         const out: FPrimeCommandExpression[] = [];
 
         // FPrime always uses the primary namespace
-        const dict = this.dictionary?.namespaces.get("");
+        const dict = dictionary?.namespaces.get("");
 
         for (let lineNo = 0; lineNo < document.lineCount; lineNo++) {
             const line = document.lineAt(lineNo);

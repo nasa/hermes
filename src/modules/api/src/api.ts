@@ -23,6 +23,26 @@ export interface CommandSequence {
     metadata?: Record<string, string>;
 }
 
+/**
+ * A command's state, which a connection reports while it sends the command and waits for the command's result
+ */
+export interface CommandState {
+    // The command's newest step, such as Sent, or how the command ended
+    label: string;
+    // What the connection has recorded for the command, as lines of text for a hover
+    detail: string;
+    // Whether the command passed. Unset while the connection is working on the command, and
+    // left unset when the connection can't tell.
+    passed?: boolean;
+}
+
+/**
+ * Receives a command's state from a connection, each time the state changes. A state doesn't say
+ * which command it describes. A connection works on a sequence's commands one at a time and in
+ * order, and reports passed as true once for each command that passes, as that command's last state.
+ */
+export type CommandStateHandler = (state: CommandState) => void;
+
 export interface FileHeader {
     // Source path of file (usually trancated for uplink bandwidth reasons)
     sourcePath: string;
@@ -38,22 +58,6 @@ export interface FileHeader {
     metadata?: Record<string, string>;
 }
 
-export interface Profile {
-    // Name of the profile
-    name: string;
-
-    // Profile this corresponds to
-    provider: string;
-
-    // JSON parameters that fill in the provider schema
-    settings: string;
-
-    // Directly provide an ID to the server
-    // If this ID overlaps with another profile.
-    // that profile will be stopped and deleted.
-    id?: string;
-}
-
 export interface Fsw {
     // Unique identifier, name of the FSW
     // This is usually a human readable value rather than a uid.
@@ -61,9 +65,6 @@ export interface Fsw {
 
     // FSW Type
     type: string;
-
-    // Profile that this connection belongs to
-    profileId: string;
 
     // Telemetry from these FSW IDs should be treated as though they
     // also came from this FSW. Useful for when you need a custom language
@@ -79,20 +80,24 @@ export interface Fsw {
      * groups together commands into a single trace.
      * @param value command sequence to execute
      * @param token cancellation token
+     * @param onState receives each command's state, from connections that report it
      */
     sequence?(
         value: CommandSequence,
-        token?: vscode.CancellationToken
+        token?: vscode.CancellationToken,
+        onState?: CommandStateHandler
     ): Promise<boolean>;
 
     /**
      * Execute a single command as an immediate command
      * @param value Command to execute
      * @param token cancellation token
+     * @param onState receives the command's state, from connections that report it
      */
     command?(
         value: CommandValue,
-        token?: vscode.CancellationToken
+        token?: vscode.CancellationToken,
+        onState?: CommandStateHandler
     ): Promise<boolean>;
 
     /**
@@ -132,50 +137,6 @@ export interface Api extends vscode.Disposable {
      * Get all the current connected FSWs
      */
     allFsw(token?: vscode.CancellationToken): Promise<Fsw[]>;
-
-    /**
-     * Start a profile and return once it's connected (cancellable)
-     */
-    startProfile(id: string, token?: vscode.CancellationToken): Promise<void>;
-
-    /**
-     * Stop profile given its name/id and reutrn once its stopped (cancellable)
-     */
-    stopProfile(id: string, token?: vscode.CancellationToken): Promise<void>;
-
-    /**
-     * Update a profile
-     */
-    updateProfile(
-        id: string,
-        settings: string,
-        token?: vscode.CancellationToken,
-    ): Promise<void>
-
-    /**
-     * Create a new profile, returns it's registered ID
-     * @param profile Profile to add to registery
-     */
-    addProfile(
-        profile: Profile,
-        token?: vscode.CancellationToken,
-    ): Promise<string>;
-
-    /**
-     * Delete a profile by its id
-     * @param id Profile id
-     */
-    removeProfile(id: string, token?: vscode.CancellationToken): Promise<void>;
-
-    /**
-     * Get all the profiles
-     */
-    allProfiles(token?: vscode.CancellationToken): Promise<Record<string, Proto.IStatefulProfile>>;
-
-    /**
-     * Get all the registered profile providers
-     */
-    allProviders(token?: vscode.CancellationToken): Promise<Proto.IProfileProvider[]>;
 
     /**
      * Get a registered dictionary
@@ -238,16 +199,6 @@ export interface Api extends vscode.Disposable {
      * Subscribe to any changes to FSW connections state
      */
     onFswChange: vscode.Event<Fsw[]>;
-
-    /**
-     * Get notified when the set of profile providers updates
-     */
-    onProvidersChange: vscode.Event<Proto.IProfileProvider[]>;
-
-    /**
-     * Get notified when the set of profile or their internal state updates
-     */
-    onProfilesChange: vscode.Event<Record<string, Proto.IStatefulProfile>>;
 
     /**
      * Subscribe to changes to the dictionary state. streams { id, type }
