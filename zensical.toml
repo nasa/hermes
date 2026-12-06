@@ -13,6 +13,7 @@ nav = [
     { "Hermes" = "index.md" },
     { "Getting Started" = [
         "getting-started/installation.md",
+        "getting-started/updating.md",
         "getting-started/quick-start.md",
         "getting-started/workflow.md",
     ] },
